@@ -147,7 +147,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  function cardHTML(member,sources){
   const data=model.cards.get(member.filmId)??null;
   const remove=`<button type="button" class="collection-remove" data-collection-remove="${esc(member.filmId)}" aria-label="Убрать из списка: ${esc(member.title||'фильм без названия')}" title="Убрать из списка">${CROSS}</button>`;
-  return model.hooks.card(data,null,Date.now(),{filmId:member.filmId,title:member.title,watched:member.watched===true,programme:member.programme,sources:provenanceHTML(member,sources),remove});
+  return model.hooks.card(data,null,Date.now(),{filmId:member.filmId,title:member.title,watched:member.watched===true,watchlist:member.watchlist===true,rating:member.rating??null,programme:member.programme,sources:provenanceHTML(member,sources),remove});
  }
  const cardsFailed=()=>model.items.some(item=>model.cards.get(item.filmId)?.failed);
  function statusText(){
@@ -210,17 +210,19 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
    paint();return;
   }
   current.data=body;current.absent=false;
+  // A replaced list reads its card facts again (rating, forecast, rarity and the rest): a card drawn before is shown only until then.
+  if(!more)current.fresh=new Set();
   current.items=more?[...current.items,...body.items.filter(item=>!current.items.some(old=>old.filmId===item.filmId))]:body.items;
   paint();readCards();
  }
  async function readCards(){
-  const current=model,wanted=current.items.map(item=>item.filmId).filter(id=>!current.cards.has(id));
+  const current=model,fresh=current.fresh,wanted=current.items.map(item=>item.filmId).filter(id=>!fresh.has(id)||!current.cards.has(id));
   for(let at=0;at<wanted.length;at+=PAGE){
    const ids=wanted.slice(at,at+PAGE),answer=await json('/api/guide/cards?'+ids.map(id=>'film='+encodeURIComponent(id)).join('&'));
-   if(model!==current)return;
+   if(model!==current||current.fresh!==fresh)return;
    // An unanswered read is marked `failed`: it is drawn as unavailable and read again by «Повторить» or the next read of the list.
    const failed=answer.status!==200||!answer.body?.films;
-   for(const id of ids){const card=answer.body?.films?.[id];current.cards.set(id,card||{state:'unavailable',failed});}
+   for(const id of ids){const card=answer.body?.films?.[id];current.cards.set(id,card||{state:'unavailable',failed});fresh.add(id);}
    paint();
   }
  }
@@ -381,7 +383,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   if(saved)context.replace(query(filters));
   const memory=context.navigation==='pop'&&remembered?.id===context.id&&query(remembered.filters)===query(filters)?remembered:null;
   root.innerHTML=SHELL;
-  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),loading:false,failure:'',absent:false,run:0,searchRun:0,undo:null};
+  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,failure:'',absent:false,run:0,searchRun:0,undo:null};
   mountPresets(root);
   if(memory){
    // Back from a Film: the same films at the same place at once, then read again.

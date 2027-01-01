@@ -101,6 +101,32 @@ assert.doesNotMatch(from, /javascript:/);
 assert.match(Page.progressHTML({state: 'unavailable', total: 3}, null), /неизвестен/);
 assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 33}, {watched: 1, released: 1, unreleased: 0, unknown: 1, unreadRelease: 0}), /1 из 3<\/strong> · 33%[\s\S]*релиз неизвестен: 1/);
 
+// ---- a list read again: the marks of the list reach the card, and the card facts are read again ----
+{
+  let member = {filmId: 'film:a', title: 'A', sources: [], manual: false, watched: false, watchlist: null, rating: null, programme: null}, rarity, drawn;
+  const cardReads = [], nodes = new Map(), handlers = {};
+  const node = () => ({dataset: {}, classList: {add() {}, remove() {}}, innerHTML: '', value: '', querySelector: () => node(), querySelectorAll: () => [], setAttribute() {}, focus() {}});
+  const part = selector => {if (!nodes.has(selector)) nodes.set(selector, node()); return nodes.get(selector);};
+  const ctx = vm.createContext({URLSearchParams, Intl, Date, Set, Map, setTimeout, clearTimeout, window: {scrollTo() {}},
+    PageTitle: {set() {}, of: x => x}, CatalogSearch: {GENRES: []}, FilterUI: {paintSwitch() {}, paintReset() {}}, Countries: {name: x => x},
+    fetch: async url => {
+      const cards = url.startsWith('/api/guide/cards');
+      if (cards) cardReads.push(url);
+      return {status: 200, json: async () => cards ? {films: {'film:a': {rarity}}} : {collection: {name: 'N'}, items: [member], total: 1, members: 1, next: null, sources: {}}};
+    }});
+  const live = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8') + '\n;CollectionPage', ctx);
+  const root = {...node(), querySelector: part, addEventListener: (type, handler) => {handlers[type] = handler;}};
+  live.show(root, {navigation: 'push', id: 'collection:1', url: new URL(SITE + '/collections/collection%3A1'), replace() {},
+    hooks: {card: (data, show, now, options) => {drawn = {data, options}; return '';}}});
+  const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+  await settle();
+  assert.deepEqual([drawn.options.watchlist, drawn.options.rating, drawn.data.rarity, cardReads.length], [false, null, undefined, 1]);
+  member = {...member, watchlist: true, watched: true, rating: 4.5}; rarity = {status: 'rare'};
+  handlers.click({target: {closest: selector => selector === '[data-collection-reset]' ? {} : null}});
+  await settle();
+  assert.deepEqual([drawn.options.watchlist, drawn.options.rating, drawn.data.rarity?.status, cardReads.length], [true, 4.5, 'rare', 2]);
+}
+
 // ---- the document and the assets ----
 const bundle = await loadBundle();
 const get = path => bundle.worker.fetch(new Request(SITE + path), {}, {waitUntil() {}});

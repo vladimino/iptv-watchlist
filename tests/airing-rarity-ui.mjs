@@ -95,11 +95,13 @@ ctx.card={state:'present',filmId:'film:x',title:'X',rarity:{status:'rare'}};ctx.
 assert.match(run(`guideCard(card,showing,${t0}).toString()`),/rare-badge/);
 // AIR-1262: both layouts tag a proven Watchlist member only; the collection card names no show, and archive or soon is the member's mark.
 assert.doesNotMatch(run(`guideCard(card,showing,${t0})`),/Watchlist<\/span>/);
-ctx.card={...ctx.card,watchlist:{state:'present',member:true}};ctx.options={filmId:'film:x',title:'X',watched:true,programme:'archive',sources:'<i data-sources></i>',remove:'<i data-remove></i>'};
+ctx.card={...ctx.card,watchlist:{state:'present',member:true}};ctx.options={filmId:'film:x',title:'X',watched:true,watchlist:true,rating:null,programme:'archive',sources:'<i data-sources></i>',remove:'<i data-remove></i>'};
 assert.match(run(`guideCard(card,showing,${t0})`),/guide-rare"><span class="rare-badge[\s\S]*?catalog-tag-watchlist">Watchlist<\/span>/);
 const own=run(`guideCard(card,null,${t0},options)`);
 assert.match(own,/coll-card is-watched[\s\S]*coll-status"><span class="catalog-tag catalog-tag-watchlist">Watchlist<\/span><span class="collection-tag is-archive">В архиве<\/span><span class="rare-badge[\s\S]*data-sources[\s\S]*data-remove/);
 assert.doesNotMatch(own,/guide-time|guide-when|Нет в программе/);
+// The mark of the list, not the older one of the card facts.
+assert.doesNotMatch(run(`guideCard(card,null,${t0},{...options,watchlist:false})`),/Watchlist<\/span>/);
 
 // «Похожие фильмы»: the same tag for watchlist and catalog candidates, only for rare with a current or upcoming show.
 const similar=(source,status,start)=>{ctx.row={source,badge:source==='catalog'?'new':'watchlist',label:'x',prediction:null,film:{...film('tmdb_1',status),shows:start===null?[]:[show(start)]}};return run(`similarCard(row,${t0})`);};

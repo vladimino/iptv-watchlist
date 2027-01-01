@@ -2320,7 +2320,8 @@ function guideTimeColumn(show,runtime,now){
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
 // AIR-1262: the collection page draws its own layout over the same facts, with no show. `options` there: {filmId, title, watched, programme ('archive'|'soon'|null),
-// sources (ready markup), remove (ready markup)}. The description and the credits of both are public/card-about.js.
+// watchlist, rating, sources (ready markup), remove (ready markup)}. The marks the list itself reads win over the card's, which may be older.
+// The description and the credits of both are public/card-about.js.
 const watchlistTag=listed=>listed?'<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>':'';
 const PROGRAMME_TAGS={archive:'В архиве',soon:'Скоро'};
 // The bottom row of a collection card: where the Film came from, then its actions.
@@ -2336,7 +2337,7 @@ function guideCard(data,show,now,options=null){
  const bare=(classes,note)=>collection(classes,'','<div class="poster no-poster" aria-label="Постер недоступен">Кино</div>',`<div class="coll-head"><div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div></div><div class="coll-about">${note}</div>`,{id:options.filmId,title:options.title||''},'');
  if(!data)return options?bare(' guide-skeleton',''):article(' guide-skeleton','','<div class="guide-body"></div>');
  if(data.state==='unavailable'||!data.filmId){const note='<p class="guide-missing">Данные о фильме сейчас недоступны</p>';return options?bare('',note):article('','',`<div class="guide-body">${note}</div>`);}
- const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
+ const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=options?options.rating:data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
  const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show?.runtime,genres:data.genres||[],countries:data.countries||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,rarity:data.rarity,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
@@ -2359,7 +2360,7 @@ function guideCard(data,show,now,options=null){
   .map(([list,key,one,many])=>[list.length>1?many:one,creditLinks(list,key,false)]);
  const heading=`<h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}`;
  const about=CardAbout.html(film.synopsis,people)+notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('');
- const status=(options?watchlistTag(data.watchlist?.state==='present'||data.watchlist?.member===true)+(PROGRAMME_TAGS[options.programme]?`<span class="collection-tag is-${options.programme}">${PROGRAMME_TAGS[options.programme]}</span>`:'')+rareMark(film)
+ const status=(options?watchlistTag(options.watchlist)+(PROGRAMME_TAGS[options.programme]?`<span class="collection-tag is-${options.programme}">${PROGRAMME_TAGS[options.programme]}</span>`:'')+rareMark(film)
   :rareMark(film)+watchlistTag(data.watchlist?.state==='present'||data.watchlist?.member===true));
  const mine=corner?`<div class="guide-mine">${corner}</div>`:'';
  const startedClass=started&&startedIds.has(started)?' is-started':'';
