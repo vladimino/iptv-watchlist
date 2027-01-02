@@ -2141,6 +2141,10 @@ export const FILES={
  "hourly-tick-handoff.mjs": {
   "suite": "core"
  },
+"collection-number.mjs": {
+  "suite": "core",
+  "note": "AIR-1262. Numbered 0129: collection.number before and after the apply over the real chain, creation order, no reuse, refusals, Worker redirect. Assignment is not an apply GO."
+ },
 "film-stale-prediction-input.mjs": {
   "suite": "core",
   "note": "AIR-1313 / ADR 0336. Numbered 0128: the trigger-kept table equals the computed material-change comparison after the real writers, negative cases, migration refusals and fill, same reader answer with and without the table. Assignment is not an apply GO."

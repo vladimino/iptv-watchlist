@@ -77,21 +77,21 @@ const CollectionsPage=(()=>{
  const PENCIL=icon('<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>'),TRASH=icon('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>');
  // Only proven, positive numbers: a zero is not shown, and an unknown one is said by the note above the cards, not drawn as zero.
  function counters(item){
-  const links=COUNTERS.filter(([key])=>item.unwatched?.[key]>0).map(([key,label,filter,paths])=>`<li><a href="${escape(listHref(item.id,filter))}">${icon(paths)}<span>${label} <b>${item.unwatched[key]}</b></span></a></li>`);
+  const links=COUNTERS.filter(([key])=>item.unwatched?.[key]>0).map(([key,label,filter,paths])=>`<li><a href="${escape(listHref(item.number||item.id,filter))}">${icon(paths)}<span>${label} <b>${item.unwatched[key]}</b></span></a></li>`);
   return links.length?`<ul class="lists-counters" aria-label="Не просмотрено">${links.join('')}</ul>`:'';
  }
  // Under «Показы» or «Только Watchlist»: how many unwatched Films hold all of it at once, and the way to exactly them.
  function matched(item,state){
   if(!Number.isInteger(item.matching)||!(state.shows||state.watchlist))return '';
   const what=[state.shows==='archive'?'в архиве':state.shows==='soon'?'скоро в показах':'',state.watchlist?'в Watchlist':''].filter(Boolean).join(' и ');
-  return `<p class="lists-match"><span>Не смотрел, ${what}: <b>${item.matching}</b></span> <a class="lists-button" href="${escape(listHref(item.id,{programme:state.shows,watchlist:state.watchlist}))}" aria-label="Открыть «${escape(item.name)}» с этими условиями">Открыть</a></p>`;
+  return `<p class="lists-match"><span>Не смотрел, ${what}: <b>${item.matching}</b></span> <a class="lists-button" href="${escape(listHref(item.number||item.id,{programme:state.shows,watchlist:state.watchlist}))}" aria-label="Открыть «${escape(item.name)}» с этими условиями">Открыть</a></p>`;
  }
  function card(item,nearPercent,state=DEFAULTS){
   const {progress}=item,known=progress.state==='known';
   const counts=!progress.total?'Пока нет фильмов':known?`Просмотрено ${progress.watched} из ${progress.total} · осталось ${progress.total-progress.watched}`:`${films(progress.total)} · прогресс недоступен`;
   const sources=item.sourceCount?`${item.sourceCount} ${plural(item.sourceCount,'источник','источника','источников')}`:'Без внешних источников';
   return `<li class="lists-card" data-id="${escape(item.id)}">${ring(progress,nearPercent)}<div class="lists-body">`
-   +`<h2><a href="/collections/${escape(encodeURIComponent(item.id))}">${escape(item.name)}</a></h2>`
+   +`<h2><a href="/collections/${escape(encodeURIComponent(item.number||item.id))}">${escape(item.name)}</a></h2>`
    +`<p class="lists-counts">${counts}</p><p class="lists-sources">${sources}${progress.complete?' · завершён':''}</p></div>`
    +`<div class="lists-parts">${bar(item.segments,item.id)}${counters(item)}${matched(item,state)}</div>`
    +`<div class="lists-actions"><button type="button" data-rename title="Переименовать" aria-label="Переименовать «${escape(item.name)}»">${PENCIL}</button><button type="button" data-delete title="Удалить" aria-label="Удалить «${escape(item.name)}»">${TRASH}</button></div></li>`;

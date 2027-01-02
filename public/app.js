@@ -244,6 +244,7 @@ function applyCollectionScreen(id,navigation){
  if(typeof markNav==='function')markNav();
  if(!collectionScreen)return;
  if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
+  canonical(number){if(number&&currentPathname()!=='/collections/'+number)window.history.replaceState(window.history.state,'','/collections/'+number+window.location.search);},
   replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
  placeActivity();
 }
@@ -4664,7 +4665,7 @@ function markCard(event){
 // ADR 0321 (AIR-1265): the one card of the «Списки» category. The film link is plain HTML; `eventFilmText` words it for a toast.
 // The list is a link only where this answer confirmed that it still exists (`collectionLive`); the card asks for one, a toast does not.
 function collectionHeadline(event,film,linked=false){
- const name=escapeHTML(typeof event.name==='string'?event.name:''),quoted=name?`«${name}»`:'',list=linked&&quoted&&event.collectionLive===true&&event.collectionId?`<a href="/collections/${escapeHTML(encodeURIComponent(event.collectionId))}">${quoted}</a>`:quoted,percent=event.total?` · ${event.watched} из ${event.total}`:'';
+ const name=escapeHTML(typeof event.name==='string'?event.name:''),quoted=name?`«${name}»`:'',list=linked&&quoted&&event.collectionLive===true&&event.collectionId?`<a href="/collections/${escapeHTML(encodeURIComponent(event.collectionNumber||event.collectionId))}">${quoted}</a>`:quoted,percent=event.total?` · ${event.watched} из ${event.total}`:'';
  const byList=event.cause==='composition'?'изменён состав':'просмотр';
  switch(event.kind){
   case 'created':return {title:`Создан список ${list}`};

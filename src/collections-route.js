@@ -22,6 +22,15 @@ async function collectionsCandidates(env,{importKey,itemKey,q}){
  const films=await CollectionsApi.readTmdbFilms(env,ids);
  return {query,searchFailed:false,candidates:ids.map((id,index)=>details[index]||hits.has(id)?{...limbCandidate(id,details[index],hits.get(id)),filmId:films.get(id)?.filmId??null,removed:films.get(id)?.removed===true}:null).filter(Boolean)};
 }
+// The page address of a collection by its canonical id is replaced with its number (migration 0129). Before the apply, or unread, the shell is served as it is.
+async function collectionDocumentLocation(env,segment,url){
+ try{
+  const id=decodeURIComponent(segment);
+  if(!id.startsWith('collection:'))return null;
+  const number=(await CollectionsApi.readNumbers(env,[id])).get(id);
+  return number?'/collections/'+number+url.search:null;
+ }catch{return null;}
+}
 async function collectionsRoute(request,env,url){
  const refuse=(error,status)=>json({error},status);
  const read=request.method==='GET'||request.method==='HEAD';
@@ -46,7 +55,7 @@ async function collectionsRoute(request,env,url){
    :parts.length===1&&parts[0]==='exclusions'?()=>query.detail==='1'?CollectionsApi.readBoard(env,query):CollectionsApi.readExcluded(env,query)
    :parts.length===1&&parts[0]==='candidates'?()=>collectionsCandidates(env,query)
    :parts.length===1&&parts[0]==='unsettled'?()=>CollectionsApi.readOpenItems(env,query)
-   :parts.length===1?()=>CollectionsApi.readOne(env,{...query,id:parts[0]},collectionsReadDeps())
+   :parts.length===1?async()=>CollectionsApi.readOne(env,{...query,id:await CollectionsApi.collectionIdAt(env,parts[0])},collectionsReadDeps())
    :parts.length===2&&parts[0]==='imports'?()=>CollectionsApi.readImportReport(env,{...query,importKey:parts[1]})
    :null;
   if(!work)return refuse('not_found',404);

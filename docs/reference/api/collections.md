@@ -37,6 +37,8 @@ The collection answer also carries `members` (active members before filters) and
 
 ## Collection page
 
+The address is `/collections/<number>` once migration 0129 is applied ([schema](../data/d1-schema.md#collection-numbers-migration-0129-prepared-and-not-applied)); before that it is `/collections/<collectionId>` and no answer carries a number. From the apply every collection object (browser API and MCP) has an additive `number`, `GET /api/collections/<number>` reads the same page as the id, the document of an id address answers 302 to the number (query kept), and links use the number. Commands, Events, presets and MCP keep naming `collectionId`.
+
 `GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API and the [programme cards](catalog.md); it does not read the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
