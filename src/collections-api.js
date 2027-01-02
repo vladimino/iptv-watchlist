@@ -29,7 +29,7 @@ export async function collectionAnswer(work){
 
 // The filters of a query or of tool arguments, typed by their name. An unknown value is passed on and refused by the read model.
 const CHOICES={prediction:value=>PREDICTION_PRESETS.includes(value),rating:value=>Object.hasOwn(RATING_FILTERS,value),genre:value=>value.length>0&&value.length<=60,country:value=>/^[A-Z]{2}$/.test(value)};
-const BOOLEAN=new Set(['completed','overHalf','watched','rated','watchlist','started','anticipated']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
+const BOOLEAN=new Set(['completed','overHalf','watched','rated','manual','watchlist','started','anticipated']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
 export function collectionFilters(source,names){
  const out={};
  for(const name of names){

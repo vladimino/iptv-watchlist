@@ -861,7 +861,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  // ADR 0321 (AIR-1260): the Collections writer, read model, bounded import and the one command layer of /api/collections and the collection_* tools.
  scoped('src/domain/collections.js','CollectionsDomain'),
  scopedImports('src/collection-events.js','CollectionEvents','const {many,one}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {sha256Hex}=Sha256Sync;'),
- scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;\nconst {collectionEventId,collectionEventInput,publishChange,readEventFilm}=CollectionEvents;\nconst {publishEvent}=EventRecordStore;'),
+ scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;\nconst {collectionEventId,collectionEventInput,publishChange,readEventFilm}=CollectionEvents;\nconst {publishEvent}=EventRecordStore;\nconst {readPersonalMarks}=PersonFilmFacts;'),
  scopedImports('src/collection-evaluator.js','CollectionEvaluator','const {database,many,one}=FilmPersonAuthority;\nconst {eventWitnessStatements,planEventInsert}=EventRecordStore;\nconst {requireD1Route}=EventAuthority;\nconst {readPersonalMarks}=PersonFilmFacts;\n'+
   'const {finishImport,readActiveMembers}=CollectionsStore;\nconst {collectionEventId,collectionEventInput}=CollectionEvents;\nconst {milestonePlan}=CollectionsDomain;'),
  scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+

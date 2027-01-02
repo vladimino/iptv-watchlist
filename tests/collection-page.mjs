@@ -45,6 +45,7 @@ const ids = async filters => (await read(filters)).items.map(item => item.filmId
 const before = JSON.stringify(['film_anticipation', 'started_mark', 'personal_fact', 'collection_recommendation'].map(table => sql(file, `SELECT * FROM ${table}`)));
 
 assert.equal(await ids({genre: 'Драма'}), 'a');
+assert.deepEqual([await ids({manual: true}), await ids({manual: false})], ['', 'abc']);
 assert.equal(await ids({genre: 'Исторический'}), 'c', 'one genre under its two stored names');
 assert.equal(await ids({country: 'FR'}), 'b');
 assert.equal(await ids({started: true}), 'a');
@@ -86,8 +87,14 @@ assert.equal(JSON.stringify(['film_anticipation', 'started_mark', 'personal_fact
  await C.excludeLocal(env, {collectionId: 'collection:2', filmId: 'film:b', origin: 'site'});
  await C.excludeGlobal(env, {filmId: 'film:c', origin: 'site'});
  const {films} = await C.readStanding(env, {collectionId: 'collection:2', filmIds: ['film:a', 'film:b', 'film:c', 'film:d', 'film:none']});
+ const mine = await readCollection(env, {id: 'collection:2', filters: {manual: true, watched: true}, limit: 1}, deps);
+ assert.deepEqual([mine.total, mine.items.map(item => item.filmId), mine.members], [1, ['film:a'], 3], 'filtered over the whole list, with other filters, before the page');
  assert.deepEqual(films.map(item => [item.filmId.slice(5), ...['local', 'global', 'manual', 'recommended'].filter(key => item[key])]),
   [['a', 'manual', 'recommended'], ['b', 'local', 'recommended'], ['c', 'global', 'recommended'], ['d', 'recommended']]);
+ // The owner's facts come with the standing; a forecast is no part of them, and unread facts are `unavailable`.
+ assert.deepEqual(films.map(item => [item.personal.watched.mark, item.personal.rating.value]), [['watched', 4.5], ['watched', null], ['unmarked', null], ['watched', 2]]);
+ const unread = await C.readStanding(blind, {collectionId: 'collection:2', filmIds: ['film:a']});
+ assert.equal(unread.films[0].personal.watched.coverage, 'unavailable');
  await assert.rejects(C.readStanding(env, {collectionId: 'collection:2', filmIds: Array.from({length: 51}, () => 'film:a')}), error => error.code === 'collection_invalid');
 }
 
@@ -112,6 +119,7 @@ const Page = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8'
 const filters = Page.readFilters('watched=no&watchlist=1&source=s1&sort=sources&release=unknown&year=abc');
 assert.equal(Page.query(filters), 'watched=no&watchlist=1&source=s1&sort=sources', 'an unreadable value is dropped');
 assert.equal(Page.apiQuery(filters, 24, 24), 'watched=false&watchlist=true&sourceKey=s1&sort=sources&direction=desc&offset=24&limit=24');
+assert.equal(Page.apiQuery(Page.readFilters('source=%40manual'), 0, 24), 'manual=true&sort=title&direction=asc&offset=0&limit=24');
 const count = (total, members, shown, filtered) => Page.countText({total, members}, shown, filtered).join(' · ');
 assert.equal(count(56, 56, 56, false), '56 фильмов');
 assert.equal(count(24, 56, 24, true), 'Найдено 24 из 56 фильмов');
@@ -193,6 +201,8 @@ assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 3
 {
  const ctx = vm.createContext({URLSearchParams, URL, Intl, ReturnHome: {filmPath: id => '/film/' + id}});
  const Search = vm.runInContext(fs.readFileSync('public/catalog-search.js', 'utf8') + '\n;CatalogSearch', ctx);
+ ctx.PersonCard = vm.runInContext(fs.readFileSync('public/person-card.js', 'utf8') + '\n;PersonCard', ctx);
+ ctx.PersonPage = vm.runInContext(fs.readFileSync('public/person-page.js', 'utf8') + '\n;PersonPage', ctx);
  const Picker = vm.runInContext(fs.readFileSync('public/collection-picker.js', 'utf8') + '\n;CollectionPicker', ctx);
  const item = (id, over) => ({filmId: 'film:' + id, titleState: 'resolved', title: {value: 'Название ' + id, tier: 't', source: 's'}, originalTitle: 'Orig ' + id, year: 2000, poster: null, ...over});
  const pages = [{items: [item('a'), item('b', {titleState: 'title_conflict', title: null}), item('c', {titleState: 'title_missing', title: null})], next: 'n'}, {items: [item('a'), item('d')], next: null}];
@@ -208,7 +218,14 @@ assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 3
  assert.doesNotMatch(row({}), /object Object|disabled/);
  assert.match(row(null), /disabled[\s\S]*не прочитан/);
  assert.match(row(undefined), /disabled[\s\S]*Проверяем/);
- assert.match(row({manual: true, recommended: true}), /disabled[\s\S]*добавлен мной/);
+ assert.match(row({manual: true, recommended: true}), /is-manual[\s\S]*picker-added[\s\S]*добавлен мной/);
+ assert.doesNotMatch(row({manual: true}), /checkbox/, 'an added Film cannot be taken for a selectable one');
+ // The owner's own facts: the rating badge, the watched mark, and unread is said, never drawn as unwatched.
+ const personal = (coverage, mark, state, value = null) => ({personal: {watched: {mark, coverage}, rating: {state, value}}});
+ assert.match(row(personal('complete', 'watched', 'rated', 4.5)), /✓ Просмотрен<[\s\S]*Моя оценка 4,5 из 5/);
+ assert.match(row(personal('complete', 'watched', 'none')), /Просмотрен · без оценки/);
+ assert.doesNotMatch(row(personal('complete', 'unmarked', 'none')), /Просмотр|picker-mine|picker-unread/);
+ assert.match(row(personal('unavailable', 'unavailable', 'unavailable')), /Просмотр: нет данных/);
  assert.match(row({recommended: true}), /внешней рекомендации[\s\S]*Добавить личную рекомендацию/);
  assert.doesNotMatch(row({recommended: true}), /disabled/);
  assert.match(row({local: true}), /disabled[\s\S]*Исключён из этого списка[\s\S]*data-pick-restore="restore"/);

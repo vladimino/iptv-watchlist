@@ -9,14 +9,14 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | Request | Answer |
 | --- | --- |
 | `GET /api/collections` | every collection with progress, `segments`, `sourceCount`, `unwatched` (`archive`, `soon`, `watchlist`: unwatched Films of each kind, overlapping; `null` = not read, never 0) and, under `programme`, `watchlist` or `release`, `matching` (unwatched Films holding all of them at once); query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
-| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
+| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `manual`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/exclusions?detail=1&q=&offset=&limit=` | one page (20, `limit` ≤200) of exclusions by Film title, a row per global or per-list exclusion: `filmId`, `title`, `year`, `removed`, `scope` (`global` or `list`), `collectionId`, `name`, `memberOf[]` (lists with a recommendation or manual addition), `hiddenIn[]` (lists with their own exclusion), `global` (the Film also has a global exclusion); plus `next` (offset or `null`), `lists[]` and `counts`. `q` matches the shown or original title over all exclusions |
 | `GET /api/collections/unsettled?q=&offset=&limit=` | one page of the items that wait for the owner (`unresolved`, `refused` or `pending`, not dismissed, match runs left out): `importKey`, `itemKey`, `outcome`, `reason`, `title`, `year`, `tmdbId`, `collectionId`, `collectionName`; plus `next` and `counts`. `q` matches the supplied title |
 | `GET /api/collections/candidates?importKey=&itemKey=&q=` | up to six TMDB movies for one item, searched as «Лимб» searches (a pasted movie link is read by id; without `q` the supplied TMDB id comes first), each with the card facts, `filmId` when the catalogue holds it and `removed`; `searchFailed` |
 | `GET /api/collections/imports/<importKey>` | the import report; query: `outcome`, `after`, `limit` (≤200) |
 | `GET /api/collections/selection?collection=<id>&collection=<id>` | `collections` (`id`, `name` of every collection, by name) and `ids`: the active members of the chosen ones (OR) as `film.id`, Letterboxd id, `tmdb_<n>` and `tmdb_tv:<n>`; an unknown id adds none. `facet=1` adds `facet.members` (every collection id to its active `film.id`s) and `facet.aliases` (each of those ids and typed ids to `film.id`) |
-| `GET /api/collections/standing?collectionId=&film=<film.id>&film=…` (1 to 50) | per requested Film the stored flags `removed`, `global`, `local`, `manual`, `recommended` in that collection, from one set read; a Film the catalogue does not know is left out |
+| `GET /api/collections/standing?collectionId=&film=<film.id>&film=…` (1 to 50) | per requested Film the stored flags `removed`, `global`, `local`, `manual`, `recommended` in that collection, from one set read, and `personal` (`watched` `{mark, coverage}`, `rating` `{state, value}`: the owner's own facts, never a forecast; `unavailable` when not read, never unmarked); a Film the catalogue does not know is left out |
 | `GET /api/collections/film?filmId=<film.id>` | `filmId`, `globallyExcluded`, `removed` and every collection with `state` `active`, `excluded_local` or `not_member` (under a global exclusion the state is the one that returns when it is lifted) |
 | `POST /api/collections` | one command |
 
@@ -28,6 +28,7 @@ The collection answer also carries `members` (active members before filters) and
 
 | Query | Values |
 | --- | --- |
+| `manual` | `true`: added by the owner (with or without an external source); `false`: the others |
 | `rating` | `4` (4 and more), `3` (3 to 3.5), `low` (2.5 and less), `none` (watched, not rated) |
 | `prediction` | `3.5`, `4`, `4.5`: forecast at least this, read independently of the owner's rating |
 | `genre` | a genre name |

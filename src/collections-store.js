@@ -6,6 +6,7 @@ import {notRemoved} from './film-removal-sql.js';
 import {sha256Hex} from './sha256-sync.js';
 import {collectionEventId,collectionEventInput,publishChange,readEventFilm} from './collection-events.js';
 import {publishEvent} from './event-record-store.js';
+import {readPersonalMarks} from './person-film-facts.js';
 
 // Engineering bounds: a request past one is refused, never truncated.
 export const MEMBERSHIP_ROW_MAX=20000;
@@ -275,6 +276,7 @@ export async function moveExclusion(env,{filmId,collectionId,scope,origin,at}){
 
 // ---- composition reads ----
 // AIR-1262: the stored standing of a page of search results in one collection, for the picker: one set read, nothing written. An id the catalogue does not know is left out.
+// `personal` is the owner's watched mark and own rating (person-film-facts.js, never a forecast), read as one set for the page; unread is `unavailable`, never unmarked.
 export const STANDING_MAX=50;
 export async function readStanding(env,{collectionId,filmIds}){
  const db=handle(env),collection=await requireCollection(db,collectionId);
@@ -282,9 +284,10 @@ export async function readStanding(env,{collectionId,filmIds}){
  const requested=filmIds.map(filmIdOf),survivors=await survivorsOf(db,requested);
  const ids=[...new Set(requested.map(id=>survivors.get(id)).filter(Boolean))];
  const rows=new Map((ids.length?await many(db,BATCH_FACTS_SQL,[collection.id,collection.id,collection.id,JSON.stringify(ids)]):[]).map(row=>[row.id,row]));
+ const personal=await readPersonalMarks(env,[...rows.keys()]);
  const films=requested.flatMap(filmId=>{
   const row=rows.get(survivors.get(filmId));
-  return row?[{filmId,...Object.fromEntries(['removed','global','local','manual','recommended'].map(key=>[key,Number(row[key])===1]))}]:[];
+  return row?[{filmId,...Object.fromEntries(['removed','global','local','manual','recommended'].map(key=>[key,Number(row[key])===1])),personal:personal.get(row.id)}]:[];
  });
  return {collectionId:collection.id,films};
 }

@@ -49,6 +49,7 @@ export const MEMBER_FILTERS={
  release:UNWATCHED_CONDITIONS.release,
  rated:(member,value)=>member.rated===value,
  sourceKey:(member,value)=>member.sources.includes(value),
+ manual:(member,value)=>member.manual===value,
  year:(member,value)=>member.year===value,
  started:(member,value)=>member.started===value,
  anticipated:(member,value)=>member.anticipated===value,

@@ -2409,7 +2409,9 @@ function guideCard(data,show,now,options=null){
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  // The collection card gives the genres their own line.
- const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,cardCountries(film),options?null:film.genres.join(', ')].filter(Boolean).join(' · ');
+ const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,options?(typeof Countries==='undefined'?'':Countries.all(film.countries)):cardCountries(film),options?null:film.genres.join(', ')].filter(Boolean).join(' · ');
+ // The original title sits right under the shown one, unless it is the same or missing.
+ const original=options&&film.original&&film.original!==view.text?`<p class="coll-original">${escapeHTML(film.original)}</p>`:'';
  const genres=options&&film.genres.length?`<p class="coll-genres">${escapeHTML(film.genres.join(', '))}</p>`:'';
  const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
@@ -2421,7 +2423,7 @@ function guideCard(data,show,now,options=null){
   :rareMark(film)+watchlistTag(data.watchlist?.state==='present'||data.watchlist?.member===true));
  const mine=corner?`<div class="guide-mine">${corner}</div>`:'';
  const startedClass=started&&startedIds.has(started)?' is-started':'';
- if(options)return collection(startedClass,film.id,poster,`<div class="coll-head">${mine}<div class="guide-title">${heading}</div><p class="guide-facts">${escapeHTML(facts)}</p>${genres}${status?`<div class="coll-status">${status}</div>`:''}${moodTags(film,item)}</div><div class="coll-about">${about}</div>`,film,started);
+ if(options)return collection(startedClass,film.id,poster,`<div class="coll-head">${mine}<div class="guide-title">${heading}</div>${original}<p class="guide-facts">${escapeHTML(facts)}</p>${genres}${status?`<div class="coll-status">${status}</div>`:''}${moodTags(film,item)}</div><div class="coll-about">${about}</div>`,film,started);
  const body=`<div class="guide-body">${mine}<div class="guide-title">${heading}${status?`<span class="guide-rare">${status}</span>`:''}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>${about}${show?.correct?'<button type="button" class="guide-wrong" data-guide-wrong>Не тот фильм</button>':''}</div>`;
  return article(startedClass,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }

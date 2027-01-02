@@ -17,10 +17,19 @@ const CollectionPicker=(()=>{
   if(standing.recommended)return {kind:'source',text:'Уже в списке по внешней рекомендации',selectable:true,label:'Добавить личную рекомендацию'};
   return {kind:'free',text:'Нет в списке',selectable:true};
  }
+ // The owner's own watched mark and rating, in the wording of the Person page; a forecast is never read here.
+ function personalHTML(personal){
+  if(!personal)return {mark:'',badge:''};
+  const {rating,watched}=personal,view=PersonPage.ratingView(rating,watched),note=PersonPage.noteText(watched,rating);
+  const seen=watched?.mark==='watched'?`<span class="picker-seen">✓ Просмотрен${view.kind==='none'?' · без оценки':''}</span>`:'';
+  return {mark:seen+(note?`<small class="picker-unread">${esc(note)}</small>`:''),badge:view.kind==='rated'?`<span class="picker-mine">${PersonPage.badgeHTML(rating,watched)}</span>`:''};
+ }
+ // A Film I have already added has no checkbox at all: a tick stands in its place.
  function rowHTML(film,standing,checked,busy){
-  const view=standingView(standing),names=[film.original&&film.original!==film.title?film.original:'',film.year].filter(Boolean).join(' · ');
+  const view=standingView(standing),own=personalHTML(standing?.personal),names=[film.original&&film.original!==film.title?film.original:'',film.year].filter(Boolean).join(' · ');
   const poster=film.poster?`<img class="poster" src="${esc(film.poster)}" alt="" width="40" height="60" loading="lazy" referrerpolicy="no-referrer">`:'<span class="poster no-poster" role="img" aria-label="Постер недоступен">Кино</span>';
-  return `<li class="picker-row is-${view.kind}${checked?' is-selected':''}"><label><input type="checkbox" data-pick="${esc(film.id)}"${checked?' checked':''}${view.selectable&&!busy?'':' disabled'}>${poster}<span class="picker-text"><strong>${esc(film.title)}</strong>${film.note?`<span class="title-note">${esc(film.note)}</span>`:''}${names?`<small>${esc(names)}</small>`:''}<span class="picker-state">${esc(view.text)}</span>${view.label?`<span class="picker-own">${esc(view.label)}</span>`:''}</span></label>${view.restore?`<button type="button" class="catalog-button" data-pick-restore="${view.restore[0]}" data-film="${esc(film.id)}"${busy?' disabled':''}>${view.restore[1]}</button>`:''}</li>`;
+  const control=view.kind==='manual'?'<span class="picker-added" aria-hidden="true">✓</span>':`<input type="checkbox" data-pick="${esc(film.id)}"${checked?' checked':''}${view.selectable&&!busy?'':' disabled'}>`;
+  return `<li class="picker-row is-${view.kind}${checked?' is-selected':''}"><label>${control}${poster}<span class="picker-text"><strong>${esc(film.title)}</strong>${film.note?`<span class="title-note">${esc(film.note)}</span>`:''}${names?`<small>${esc(names)}</small>`:''}<span class="picker-state">${esc(view.text)}</span>${view.label?`<span class="picker-own">${esc(view.label)}</span>`:''}${own.mark}</span>${own.badge}</label>${view.restore?`<button type="button" class="catalog-button" data-pick-restore="${view.restore[0]}" data-film="${esc(film.id)}"${busy?' disabled':''}>${view.restore[1]}</button>`:''}</li>`;
  }
  const SHELL=name=>`<div class="picker-box" data-pick-box>
 <div class="picker-head"><div><h2 id="collection-picker-title">Добавить фильмы</h2><p>В список «${esc(name)}»</p></div><button type="button" class="picker-x" data-pick-close aria-label="Закрыть">×</button></div>
@@ -33,8 +42,9 @@ const CollectionPicker=(()=>{
 </div>
 <div class="picker-ask" role="alertdialog" aria-modal="true" aria-labelledby="picker-ask-title" aria-describedby="picker-ask-text" data-pick-ask hidden><h3 id="picker-ask-title"></h3><p id="picker-ask-text"></p><div class="catalog-actions"><button type="button" class="catalog-button" data-pick-no></button><button type="button" class="catalog-button collection-danger" data-pick-yes></button></div></div>`;
 
- // `command` posts one command of /api/collections and answers {status,body}; `onChanged(added)` asks the page to read its list again.
- function open({dialog,collectionId,name,command,onChanged,onClose}){
+ // `command` posts one command of /api/collections and answers {status,body}; `onChanged(added)` asks the page to read its list again; `onDone(receipt)`
+ // says the result of an add on the page, after the dialog has closed.
+ function open({dialog,collectionId,name,command,onChanged,onDone,onClose}){
   const state={query:'',results:[],next:null,verdicts:[],searching:false,error:'',standing:new Map(),selected:new Map(),view:'results',sending:false,restoring:false,ask:null,run:0,timer:null,closed:false};
   dialog.innerHTML=SHELL(name);
   const node=key=>dialog.querySelector(`[data-pick-${key}]`);
@@ -114,15 +124,13 @@ const CollectionPicker=(()=>{
     outcome(answer.body?.error==='collection_film_unknown'?'Часть выбранных фильмов больше не в каталоге. Сними их и повтори: ничего не добавлено.':answer.status===403?'Изменять списки может только владелец.':'Не удалось добавить. Выбор сохранён — повтори.');
     paint();return;
    }
-   state.selected.clear();state.view='results';
    onChanged(changed.length);
    await readStanding(ids);
    if(state.closed)return;
-   state.sending=false;
    const hidden=ids.filter(id=>{const standing=state.standing.get(id);return standing&&(standing.removed||standing.global||standing.local);}).length;
    const unread=ids.filter(id=>!state.standing.get(id)).length,held=ids.length-changed.length;
-   outcome([`Добавлено: ${changed.length}.`,held?`Уже были добавлены мной: ${held}.`:'',hidden?`Не видны в списке из-за исключения: ${hidden}.`:'',unread?'Проверить состав после добавления не удалось.':''].filter(Boolean).join(' '));
-   paint();node('search').focus();
+   const receipt=[`Добавлено: ${changed.length}.`,held?`Уже были добавлены мной: ${held}.`:'',hidden?`Не видны в списке из-за исключения: ${hidden}.`:'',unread?'Проверить состав после добавления не удалось.':''].filter(Boolean).join(' ');
+   destroy();onDone(receipt);
   }
   async function restore(action,filmId){
    if(state.sending||state.restoring)return;
@@ -171,7 +179,7 @@ const CollectionPicker=(()=>{
    if(target.closest('[data-pick-close]'))requestClose();
    else if(target.closest('[data-pick-no]'))answerAsk(false);
    else if(target.closest('[data-pick-yes]'))answerAsk(true);
-   else if(target.closest('[data-pick-clear]')){node('search').value='';clearTimeout(state.timer);state.query='';state.view='results';search();node('search').focus();}
+   else if(target.closest('[data-pick-clear]')){node('search').value='';clearTimeout(state.timer);outcome('');state.query='';state.view='results';search();node('search').focus();}
    else if(target.closest('[data-pick-view]')){state.view=state.view==='selected'?'results':'selected';paint();node('scroll').scrollTop=0;}
    else if(target.closest('[data-pick-more]'))search({more:true});
    else if(target.closest('[data-pick-retry]'))retry();
@@ -197,7 +205,8 @@ const CollectionPicker=(()=>{
    const query=event.target.value.trim();
    state.view='results';clearTimeout(state.timer);
    // The former query stops being painted at once.
-   if(query!==state.query){state.run++;Object.assign(state,{query,results:[],next:null,verdicts:[],error:'',searching:!!query});}
+   // The receipt of the last add belongs to the former query.
+   if(query!==state.query){outcome('');state.run++;Object.assign(state,{query,results:[],next:null,verdicts:[],error:'',searching:!!query});}
    paint();
    if(query)state.timer=setTimeout(()=>search(),DEBOUNCE_MS);
   }
