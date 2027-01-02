@@ -129,7 +129,7 @@ assert.equal(count(1, 21, 1, true), 'Найдено 1 из 21 фильма');
 assert.match(count(0, 56, 0, true), /^Найдено 0 из 56 фильмов · Нет фильмов/);
 assert.equal(count(0, 0, 0, false), 'В списке пока нет фильмов.');
 const from = Page.provenanceHTML({sources: ['s1', 'bad'], manual: true}, new Map([['s1', {name: 'One<', url: 'https://example.org/1'}], ['bad', {name: 'Two', url: 'javascript:alert(1)'}]]));
-assert.match(from, /<summary>[\s\S]*2 источника[\s\S]*<li><a href="https:\/\/example\.org\/1"[^>]*>One&lt;<\/a><\/li><li>Two<\/li><\/ul><\/details><span class="collection-manual">Добавлено мной/);
+assert.match(from, /<summary>[\s\S]*2 источника[\s\S]*<li><a href="https:\/\/example\.org\/1"[^>]*>One&lt;<\/a><\/li><li>Two<\/li><\/ul><\/details><span class="collection-manual"><svg[\s\S]*?<\/svg><span>Добавлено мной/);
 assert.doesNotMatch(Page.provenanceHTML({sources: [], manual: true}, new Map()), /<details/, 'no empty dropdown');
 assert.doesNotMatch(from, /javascript:/);
 assert.match(Page.progressHTML({state: 'unavailable', total: 3}, null), /неизвестен/);
