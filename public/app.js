@@ -243,7 +243,7 @@ function applyCollectionScreen(id,navigation){
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  if(typeof markNav==='function')markNav();
  if(!collectionScreen)return;
- if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick,...COLLECTION_HOOKS},
+ if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick,...(typeof COLLECTION_HOOKS==='undefined'?{}:COLLECTION_HOOKS)},
   replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
  placeActivity();
 }
