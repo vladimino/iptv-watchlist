@@ -8,6 +8,8 @@ const CollectionPage=(()=>{
  const API='/api/collections',PAGE_LIST=200,PAGE_CARDS=24,NEAR_END=900,ADDED_HINT=8000,LOCK='collection-locked',CONTROLS='a,button,summary';
  const SORTS={title:['title','asc','По названию'],new:['year','desc','Сначала новые'],old:['year','asc','Сначала старые'],sources:['sources','desc','По числу источников'],added:['added','desc','Недавно добавленные'],worst:['rating','asc','По оценке: сначала худшие'],best:['rating','desc','По оценке: сначала лучшие']};
  const BY_RATING=['worst','best'];
+ // The value of «Источник» for the manual additions: a provenance, not a source key.
+ const MANUAL='@manual';
  // The keys of the address, the saved «Сценарии» and the remembered state (filter-memory.js). `source` belongs to one collection and is in the address only.
  const CHOICES={watched:['yes','no'],programme:['archive','soon'],release:['released','unreleased'],rating:['4','3','low','none'],prediction:['3.5','4','4.5']};
  const FLAGS=['watchlist','started','anticipated'];
@@ -41,7 +43,7 @@ const CollectionPage=(()=>{
   if(filters.watched)params.set('watched',String(filters.watched==='yes'));
   for(const name of FLAGS)if(filters[name])params.set(name,'true');
   for(const name of ['programme','release','rating','prediction','genre','year','country'])if(filters[name])params.set(name,filters[name]);
-  if(filters.source)params.set('sourceKey',filters.source);
+  if(filters.source===MANUAL)params.set('manual','true');else if(filters.source)params.set('sourceKey',filters.source);
   params.set('sort',sort);params.set('direction',direction);params.set('offset',String(offset));params.set('limit',String(limit));
   return params.toString();
  }
@@ -60,11 +62,13 @@ const CollectionPage=(()=>{
  const plural=(n,one,few,many)=>n%10===1&&n%100!==11?one:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?few:many;
  const icon=(body,size=18)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
  const LAYERS=icon('<path d="M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5"/>',16),CHEVRON=icon('<path d="m6 9 6 6 6-6"/>',14),CROSS=icon('<path d="M6 6l12 12M18 6 6 18"/>');
+ // The owner's own addition: a person, in the stroke of the other marks here.
+ const PERSON=icon('<circle cx="12" cy="8" r="4"/><path d="M5 20c0-3.9 3.1-6 7-6s7 2.1 7 6"/>',16);
  // The external sources of one Film, opened from their count; the owner's own addition is named apart and is not one of them.
  function provenanceHTML(member,sources){
   const links=member.sources.map(key=>{const source=sources.get(key),name=esc(source?.name||key),url=webLink(source?.url);return `<li>${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name}</a>`:name}</li>`;});
   const count=links.length;
-  return `<div class="collection-from">${count?`<details class="coll-sources"><summary>${LAYERS}<span>${count} ${plural(count,'источник','источника','источников')}</span>${CHEVRON}</summary><ul>${links.join('')}</ul></details>`:''}${member.manual?'<span class="collection-manual">Добавлено мной</span>':''}</div>`;
+  return `<div class="collection-from">${count?`<details class="coll-sources"><summary>${LAYERS}<span>${count} ${plural(count,'источник','источника','источников')}</span>${CHEVRON}</summary><ul>${links.join('')}</ul></details>`:''}${member.manual?`<span class="collection-manual">${PERSON}<span>Добавлено мной</span></span>`:''}</div>`;
  }
  // The count line over the cards: all members, or the matching ones of all; how many of them are here is said only while the rest is on its way or failed.
  function countText({total,members},shown,filtered,partial=false){
@@ -130,7 +134,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
    genre:CatalogSearch.GENRES.filter(name=>facets.genres.includes(genreKey(name))).map(name=>[name,name]),
    year:facets.years.map(year=>[String(year),String(year)]),
    country:facets.countries.map(code=>[code,Countries.name(code)]).sort((a,b)=>a[1].localeCompare(b[1],'ru')),
-   source:(data?.collectionSources||[]).map(source=>[source.sourceKey,source.name]),
+   source:[[MANUAL,'Добавлено мной'],...(data?.collectionSources||[]).map(source=>[source.sourceKey,source.name])],
   };
   for(const select of root.querySelectorAll('[data-collection-select]')){
    const name=select.dataset.collectionSelect,list=options[name],value=filters[name];
@@ -349,6 +353,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   document.documentElement.classList.add(LOCK);
   picker=CollectionPicker.open({dialog:part('picker'),collectionId:current.id,name:current.data.collection.name,command,
    onChanged:added=>{if(model===current)load({keep:current.items.length+added});},
+   onDone:receipt=>{if(model===current)notice(receipt);},
    onClose:()=>{picker=null;unlock();if(model===current)opener.focus({preventScroll:true});}});
  }
  function onClose(event){

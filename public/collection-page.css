@@ -36,6 +36,7 @@ html.collection-screen .status-footer{margin-top:28px}
 .coll-head{grid-area:head;min-width:0;display:flow-root}
 .coll-head .guide-title h3{font-size:20px;line-height:1.3}
 .coll-head .guide-facts{margin:8px 0 0;font-size:13px;line-height:1.5;opacity:.8}
+.coll-head .coll-original{margin:2px 0 0;font-size:13px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
 .coll-genres{margin:4px 0 0;font-size:13px;line-height:1.5;color:var(--muted)}
 .coll-status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:10px}
 .coll-head .film-moods{display:flex;flex-wrap:wrap;gap:6px;padding:0;margin:10px 0 0}
@@ -58,7 +59,7 @@ html.collection-screen .status-footer{margin-top:28px}
 .coll-sources ul{position:absolute;z-index:4;left:0;top:calc(100% + 4px);width:max-content;max-width:min(320px,calc(100vw - 48px));max-height:240px;overflow-y:auto;margin:0;padding:6px 12px;list-style:none;background:var(--raised);border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .coll-sources li{padding:5px 0;font-size:13px}
 .coll-sources a{color:var(--text)}
-.collection-manual{color:var(--lime)}
+.collection-manual{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border:1px solid #54663a;border-radius:7px;background:rgba(190,230,90,.08);color:var(--lime);white-space:nowrap}
 .coll-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto}
 .coll-card .coll-actions .started-action{padding:0}
 .coll-card .coll-actions .started-button,.coll-card .coll-actions .anticipated-button,.collection-remove{width:36px;height:36px;min-height:36px;border-radius:8px}
@@ -89,7 +90,7 @@ html.collection-locked{overflow:hidden;scrollbar-gutter:stable}
 .guide-card .coll-poster .poster{width:96px;height:144px}
 .coll-head .guide-title h3{font-size:17px}
 .coll-card .guide-mine{width:52px;margin:0 0 6px 8px}
-.coll-sources summary{min-height:44px}
+.coll-sources summary,.collection-manual{min-height:44px}
 .coll-card .coll-actions .started-button,.coll-card .coll-actions .anticipated-button,.collection-remove{width:44px;height:44px;min-height:44px}
 .collection-dialog input[type=checkbox]{width:22px;height:22px;flex:none}
 .collection-dialog .catalog-actions .catalog-button{min-height:44px}}
@@ -122,6 +123,20 @@ html.collection-locked{overflow:hidden;scrollbar-gutter:stable}
 .picker-text{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere;font-size:14px}
 .picker-text small,.picker-state,.picker-text .title-note{font-size:12px;color:var(--muted)}
 .picker-own{font-size:12px;color:var(--lime)}
+/* Where the Film stands: in the list (added by me or by a source) and excluded read differently from «not in the list». */
+.picker-row.is-manual .picker-state,.picker-row.is-source .picker-state,.picker-row.is-local .picker-state,.picker-row.is-global .picker-state,.picker-row.is-removed .picker-state{align-self:flex-start;border:1px solid var(--f-edge);border-radius:6px;padding:1px 7px;font-weight:700}
+.picker-row.is-manual .picker-state{background:var(--lime);border-color:var(--lime);color:#14100a}
+.picker-row.is-source .picker-state{color:var(--blue);border-color:var(--blue)}
+.picker-row.is-local .picker-state,.picker-row.is-global .picker-state,.picker-row.is-removed .picker-state{color:#ffcfbd;border-color:#88665b;border-style:dashed}
+.picker-row.is-manual{background:rgba(255,255,255,.05)}
+.picker-row.is-manual label{cursor:default}
+.picker-row.is-manual .poster,.picker-row.is-manual .picker-text strong,.picker-row.is-manual .picker-text small{opacity:.5}
+.picker-added{flex:none;width:20px;height:20px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--lime);color:#14100a;font-size:13px;font-weight:700}
+.picker-seen{align-self:flex-start;font-size:12px;color:#9fd8ad;border:1px dashed #5f8f6c;border-radius:6px;padding:0 7px}
+.picker-mine{flex:none;width:52px;margin-left:auto}
+.picker-mine .person-film-badge{display:flex;min-height:44px;border-radius:8px}
+.picker-mine .person-film-badge b{font-size:17px}
+.picker-mine .person-film-badge span{font-size:8px}
 .picker-foot{display:flex;justify-content:flex-end;gap:8px}
 .picker-foot .catalog-button:disabled{opacity:.5;cursor:default}
 .picker-ask{position:absolute;inset:auto 16px 16px 16px;padding:16px;background:var(--raised);border:1px solid var(--f-edge);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
@@ -131,7 +146,8 @@ html.collection-locked{overflow:hidden;scrollbar-gutter:stable}
 .picker-box[inert]{opacity:.45}
 @media(max-width:760px){.picker-search input{min-height:44px;font-size:16px}
 .picker-x{width:44px;height:44px}
-.picker-row input{width:22px;height:22px}
+.picker-row input,.picker-added{width:22px;height:22px}
+.picker-mine{width:44px}
 .picker-box{padding:12px}
 .picker-foot .catalog-button,.picker-ask .catalog-button,.picker-row .catalog-button,.picker-scroll .catalog-button{min-height:44px}
 .picker-link{min-height:44px}}
