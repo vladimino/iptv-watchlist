@@ -31,7 +31,12 @@ html.collection-screen .status-footer{margin-top:28px}
 .movie-card.guide-card.coll-card.is-watched{border-color:#3b5a40;background:#1a2a1d}
 .movie-card.guide-card.coll-card.is-started{background:#233029}
 .movie-card.guide-card.coll-card:has(details[open]){z-index:3}
+.movie-card.guide-card.coll-card{cursor:default}
+/* The shared title link stretches over the whole card (styles.css): here only the poster and the title open the Film. */
+.coll-card .film-open::after{content:none}
 .coll-poster{grid-area:poster;min-width:0}
+.coll-poster a{display:block}
+#collection-screen .year-filter{margin:12px 0}
 .guide-card .coll-poster .poster{width:130px;height:195px}
 .coll-head{grid-area:head;min-width:0;display:flow-root}
 .coll-head .guide-title h3{font-size:20px;line-height:1.3}

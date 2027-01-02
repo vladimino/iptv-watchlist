@@ -29,7 +29,9 @@ export async function collectionAnswer(work){
 
 // The filters of a query or of tool arguments, typed by their name. An unknown value is passed on and refused by the read model.
 const CHOICES={prediction:value=>PREDICTION_PRESETS.includes(value),rating:value=>Object.hasOwn(RATING_FILTERS,value),genre:value=>value.length>0&&value.length<=60,country:value=>/^[A-Z]{2}$/.test(value)};
-const BOOLEAN=new Set(['completed','overHalf','watched','rated','manual','watchlist','started','anticipated']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year']);
+const BOOLEAN=new Set(['completed','overHalf','watched','rated','manual','watchlist','started','anticipated','lastChance','rare']),NUMBER=new Set(['remainingPercentBelow','remainingCountBelow','year','yearFrom','yearTo']);
+// Several values of one filter: a repeated query key, or an array of a tool.
+const LIST=new Set(['genre','country']),LIST_MAX=60;
 export function collectionFilters(source,names){
  const out={};
  for(const name of names){
@@ -37,6 +39,7 @@ export function collectionFilters(source,names){
   if(value===undefined||value===null)continue;
   if(BOOLEAN.has(name)){if(![true,false,'true','false'].includes(value))throw new CollectionsError('collection_invalid','filter '+name);out[name]=value===true||value==='true';}
   else if(NUMBER.has(name)){if(!/^\d{1,9}$/.test(String(value)))throw new CollectionsError('collection_invalid','filter '+name);out[name]=Number(value);}
+  else if(LIST.has(name)&&Array.isArray(value)){if(!value.length||value.length>LIST_MAX||value.some(item=>typeof item!=='string'||!CHOICES[name](item)))throw new CollectionsError('collection_invalid','filter '+name);out[name]=[...new Set(value)];}
   else{out[name]=String(value);if(Object.hasOwn(CHOICES,name)&&!CHOICES[name](out[name]))throw new CollectionsError('collection_invalid','filter '+name);}
  }
  return out;
@@ -48,7 +51,9 @@ const sortOf=source=>({...(source.sort?{sort:String(source.sort)}:{}),...(source
 
 export const readOverview=(env,source={},deps={})=>listCollections(env,{filters:collectionFilters(source,OVERVIEW_FILTERS),...sortOf(source)},deps);
 export async function readOne(env,source,deps={}){
- const page=await readCollection(env,{id:source.id,filters:collectionFilters(source,PAGE_FILTERS),...sortOf(source),offset:numberOr(source.offset,0),limit:numberOr(source.limit,50)},deps);
+ // `genres` and `countries` are the list forms of a tool.
+ const named={...source,genre:source.genres??source.genre,country:source.countries??source.country};
+ const page=await readCollection(env,{id:source.id,filters:collectionFilters(named,PAGE_FILTERS),...sortOf(source),offset:numberOr(source.offset,0),limit:numberOr(source.limit,50)},deps);
  const imports=await readImportList(env,{collectionId:source.id});
  return {...page,collectionSources:await readSources(env,{collectionId:source.id}),imports:imports.items,moreImports:imports.more};
 }

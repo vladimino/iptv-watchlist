@@ -65,15 +65,18 @@ export const sameFactAuthorities=(a,b)=>authorityKey(a?.personal)===authorityKey
 // ---- current programme ----
 export const PROGRAMME_MARKS_MAX=50;
 const MARK=Object.freeze({available:'archive',soon:'soon'});
-const programme=(state,reason,marks=new Map())=>({state,reason,marks,filmIds:[...marks.keys()]});
+const programme=(state,reason,marks=new Map(),deadlines=new Map())=>({state,reason,marks,deadlines,filmIds:[...marks.keys()]});
 function programmeOf(read,incompleteReason){
  if(!read||(read.status!=='ok'&&read.status!=='partial'))return programme('unavailable',read?.reason||'availability_unavailable');
- const marks=new Map();
+ const marks=new Map(),deadlines=new Map();
  for(const film of read.films||[]){
   const mark=MARK[film.availability?.state];
-  if(mark&&typeof film.filmId==='string')marks.set(film.filmId,mark);
+  if(!mark||typeof film.filmId!=='string')continue;
+  marks.set(film.filmId,mark);
+  // The archive deadline («последний шанс») only of a Film whose shows were all read: a partial one could hide a later recording.
+  if(mark==='archive'&&!film.partial&&Number.isFinite(film.availability.archiveUntil))deadlines.set(film.filmId,film.availability.archiveUntil);
  }
- return read.status==='ok'?programme('complete',null,marks):programme('incomplete',incompleteReason(read),marks);
+ return read.status==='ok'?programme('complete',null,marks,deadlines):programme('incomplete',incompleteReason(read),marks,deadlines);
 }
 // The first typed reason of a partial read: of the whole window its own, of the by-film read its request cap or a Film's.
 const partialReason=read=>read.reasons?.[0]||(read.caps?.globalTruncated?'window_truncated':(read.films||[]).find(film=>film.partial||film.coverage==='incomplete')?.reasons?.[0]||'availability_partial');
