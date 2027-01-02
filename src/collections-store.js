@@ -2,6 +2,7 @@
 // Composition is derived: active members = recommendations and manual additions, minus local exclusions, global exclusions and removed Films. No membership row and no counter is stored.
 // Rules: never INSERT OR REPLACE (it bypasses the guard triggers and cascades); import item changes are conditioned on the import being `open`; a read function writes nothing.
 import {database,many,one} from './film-person-authority.js';
+import {readSchemaFact} from './schema-fact.js';
 import {notRemoved} from './film-removal-sql.js';
 import {sha256Hex} from './sha256-sync.js';
 import {collectionEventId,collectionEventInput,publishChange,readEventFilm} from './collection-events.js';
@@ -56,7 +57,7 @@ async function announced(env,db,statement,news){
  return (await write(db,[statement]))[0];
 }
 async function requireCollection(db,id){
- const row=await one(db,'SELECT id,name,created_at,updated_at FROM collection WHERE id=?',[collectionIdOf(id)]);
+ const row=await one(db,'SELECT '+await columns(db)+' FROM collection WHERE id=?',[collectionIdOf(id)]);
  if(!row)throw fail('collection_unknown',id);
  return row;
 }
@@ -81,7 +82,26 @@ async function survivorOf(db,id){
  if(!survivor)throw fail('collection_film_unknown',id);
  return survivor;
 }
-const shape=row=>({id:row.id,name:row.name,createdAt:row.created_at,updatedAt:row.updated_at});
+// `number` is the short address of the page (migration 0129), additive: `id` stays the identity. Absent before the apply.
+const shape=row=>({id:row.id,name:row.name,...(row.number==null?{}:{number:Number(row.number)}),createdAt:row.created_at,updatedAt:row.updated_at});
+// The file raises the version last, after the column, the fill and the triggers; only a proven answer is kept, so an apply is seen at once.
+const numbered=db=>readSchemaFact(db,'collection_number',async()=>!!await one(db,'SELECT 1 AS x FROM schema_contract WHERE id=1 AND version>=129'));
+const columns=async db=>'id,name,created_at,updated_at'+(await numbered(db)?',number':'');
+// The canonical id behind one address segment of `/collections/<segment>`: a number is looked up, anything else is the id itself.
+export async function collectionIdAt(env,segment){
+ if(segment.startsWith('collection:'))return segment;
+ // Anything else is a number or names no collection («01», «0», «1.5»).
+ if(!/^[1-9]\d{0,8}$/.test(segment))throw fail('collection_unknown',segment);
+ const db=handle(env),row=await numbered(db)?await one(db,'SELECT id FROM collection WHERE number=?',[Number(segment)]):null;
+ if(!row)throw fail('collection_unknown',segment);
+ return row.id;
+}
+// Which of the ids exist, each with its number (null before migration 0129). -> Map(id -> number|null)
+export async function readNumbers(env,ids){
+ const db=handle(env),has=await numbered(db);
+ const rows=await many(db,'SELECT id'+(has?',number':'')+' FROM collection WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)]);
+ return new Map(rows.map(row=>[row.id,row.number==null?null:Number(row.number)]));
+}
 
 // ---- collections ----
 export async function createCollection(env,{id='collection:'+crypto.randomUUID(),name,at}={}){
@@ -106,7 +126,7 @@ export async function deleteCollection(env,{id}){
 }
 export async function getCollection(env,id){return shape(await requireCollection(handle(env),id));}
 export async function listCollectionRows(env){
- const rows=await many(handle(env),'SELECT id,name,created_at,updated_at FROM collection ORDER BY id LIMIT ?',[COLLECTION_MAX+1]);
+ const db=handle(env),rows=await many(db,'SELECT '+await columns(db)+' FROM collection ORDER BY id LIMIT ?',[COLLECTION_MAX+1]);
  if(rows.length>COLLECTION_MAX)throw fail('collections_too_large','collections');
  return rows.map(shape);
 }
@@ -293,17 +313,17 @@ export async function readStanding(env,{collectionId,filmIds}){
 }
 
 // AIR-1263: every collection with this Film's standing in it, for the Film page. `active`, `excluded_local` or `not_member`; a global exclusion is the Film's own flag. Reads only.
-const FILM_SQL='SELECT c.id,c.name,EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=c.id AND e.film_id=?) AS excluded,'
+const FILM_SQL=has=>'SELECT c.id,c.name,'+(has?'c.number,':'')+'EXISTS (SELECT 1 FROM collection_exclusion e WHERE e.collection_id=c.id AND e.film_id=?) AS excluded,'
  +'(EXISTS (SELECT 1 FROM collection_recommendation r WHERE r.collection_id=c.id AND r.film_id=?) OR EXISTS (SELECT 1 FROM collection_manual_addition a WHERE a.collection_id=c.id AND a.film_id=?)) AS member'
  +' FROM collection c ORDER BY c.id LIMIT ?';
 export async function readFilmMemberships(env,{filmId}){
  const db=handle(env),film=await survivorOf(db,filmId);
- const rows=await many(db,FILM_SQL,[film,film,film,COLLECTION_MAX+1]);
+ const rows=await many(db,FILM_SQL(await numbered(db)),[film,film,film,COLLECTION_MAX+1]);
  if(rows.length>COLLECTION_MAX)throw fail('collections_too_large','collections');
  const flags=await one(db,'SELECT EXISTS (SELECT 1 FROM collection_global_exclusion WHERE film_id=?) AS excluded, NOT ('+notRemoved('f.id')+') AS removed FROM film f WHERE f.id=?',[film,film]);
  const globallyExcluded=Number(flags?.excluded)===1,removed=Number(flags?.removed)===1;
  const state=row=>Number(row.excluded)===1?'excluded_local':Number(row.member)===1?'active':'not_member';
- return {filmId:film,globallyExcluded,removed,collections:rows.map(row=>({id:row.id,name:row.name,state:state(row)}))};
+ return {filmId:film,globallyExcluded,removed,collections:rows.map(row=>({id:row.id,name:row.name,...(row.number==null?{}:{number:Number(row.number)}),state:state(row)}))};
 }
 const MEMBERS_SQL='WITH m AS (SELECT collection_id,film_id,source_key,0 AS manual,added_at FROM collection_recommendation WHERE collection_id IN (SELECT value FROM json_each(?))'
  +' UNION ALL SELECT collection_id,film_id,NULL,1,added_at FROM collection_manual_addition WHERE collection_id IN (SELECT value FROM json_each(?)))'

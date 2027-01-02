@@ -11,7 +11,7 @@ const FilmLists=(()=>{
  // The lists the Film is in: none under a global exclusion or a removed Film.
  const active=data=>data.globallyExcluded||data.removed?[]:data.collections.filter(item=>item.state==='active');
  // The collection's own page (AIR-1262).
- const href=id=>'/collections/'+encodeURIComponent(id);
+ const href=item=>'/collections/'+encodeURIComponent(item.number||item.id);
  const listeners=new Set();
  const changed=()=>{for(const listener of [...listeners]){try{listener();}catch(error){console.error(error);}}paintDialog();};
  async function get(path){
@@ -107,7 +107,7 @@ const FilmLists=(()=>{
   if(at.status==='unavailable')return row('<span role="alert">не удалось прочитать. <button type="button" class="film-link" data-film-lists="reload">Повторить</button></span>');
   if(!at.data)return row('<span>загружаем…</span>');
   const inside=active(at.data).sort(byName);
-  return inside.length?row(`<ul class="film-lists">${inside.map(item=>`<li><a href="${escape(href(item.id))}">${escape(item.name)}</a></li>`).join('')}</ul>`):'';
+  return inside.length?row(`<ul class="film-lists">${inside.map(item=>`<li><a href="${escape(href(item))}">${escape(item.name)}</a></li>`).join('')}</ul>`):'';
  }
 
  const dialog=()=>typeof document==='undefined'?null:document.querySelector('#film-lists-dialog');

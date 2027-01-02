@@ -1936,9 +1936,8 @@ async function presentCollectionLinks(env,events){
  const named=(events||[]).filter(event=>event?.type==='collection'&&typeof event.collectionId==='string');
  if(!named.length)return;
  try{
-  const results=await FilmPersonAuthority.many(FilmPersonAuthority.database(env),'SELECT id FROM collection WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify([...new Set(named.map(event=>event.collectionId))])]);
-  const live=new Set(results.map(row=>row.id));
-  for(const event of named)if(live.has(event.collectionId))event.collectionLive=true;
+  const live=await CollectionsApi.readNumbers(env,[...new Set(named.map(event=>event.collectionId))]);
+  for(const event of named)if(live.has(event.collectionId)){event.collectionLive=true;if(live.get(event.collectionId))event.collectionNumber=live.get(event.collectionId);}
  }catch{}
 }
 // ADR 0311 decision 15: a stored Event about a removed Film keeps its text; its link to the Film is not offered. Response only.
@@ -4330,12 +4329,14 @@ async function routeRequest(request,env,execution){
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/health')return adminPageRedirect(url,'/admin');
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin'&&['kind','q','id'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,url.searchParams.get('kind')==='person'?'/admin/people':'/admin/films');
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),collectionDocument=/^\/collections\/[^/]{1,1024}$/.test(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument||collectionDocument?'/':page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),collectionDocument=/^\/collections\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument||collectionDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.
   const person=personDocument&&typeof PersonDocumentRoute!=='undefined'?await PersonDocumentRoute.personDocumentStatus(env,personDocument[1],url):null;
   if(person?.location)return new Response(null,{status:person.status,headers:{Location:person.location,'Cache-Control':'no-store'}});
+  const numbered=collectionDocument&&typeof collectionDocumentLocation==='function'?await collectionDocumentLocation(env,collectionDocument[1],url):null;
+  if(numbered)return new Response(null,{status:302,headers:{Location:numbered,'Cache-Control':'no-store'}});
   const film=filmDocument?await filmDocumentStatus(env,filmDocument[1]):null;
   if(film?.permalink&&url.pathname!==film.permalink)return new Response(null,{status:302,headers:{Location:film.permalink+url.search,'Cache-Control':'no-store'}});
   const status=film?.status??person?.status??200;

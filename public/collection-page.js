@@ -278,6 +278,8 @@ ${SEGMENTS.map(([name,label,options])=>`<div class="collection-group" role="grou
    items=joined(items,body.items);offset=body.next;
   }while(!more&&offset!=null&&items.length<keep);
   Object.assign(current,{data:body,items,loading:false,appending:false,absent:false});
+  // The address may be the number of the list (/collections/5): reads after the first one and every command name the canonical id.
+  current.id=body.collection.id;current.context.canonical?.(body.collection.number);
   // A replaced list reads its card facts again (rating, forecast, rarity and the rest): a card drawn before is shown only until then.
   if(!more)current.fresh=new Set();
   paint();readCards();
@@ -433,7 +435,7 @@ ${SEGMENTS.map(([name,label,options])=>`<div class="collection-group" role="grou
   if(saved)context.replace(query(filters));
   const memory=context.navigation==='pop'&&remembered?.id===context.id&&query(remembered.filters)===query(filters)?remembered:null;
   root.innerHTML=SHELL;
-  model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,appending:false,failure:'',appendFailed:false,absent:false,run:0,undo:null,reading:null};
+  model={root,context,hooks:context.hooks,id:context.id,address:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,appending:false,failure:'',appendFailed:false,absent:false,run:0,undo:null,reading:null};
   context.hooks.facets?.mount();
   const years=context.hooks.years;
   if(years)yearField().innerHTML=years.html();
@@ -452,7 +454,7 @@ ${SEGMENTS.map(([name,label,options])=>`<div class="collection-group" role="grou
   if(!model)return;
   picker?.destroy();
   tail?.disconnect();tail=null;
-  if(model.data)remembered={id:model.id,filters:model.filters,data:model.data,items:model.items,cards:model.cards,scroll:window.scrollY||0};
+  if(model.data)remembered={id:model.address,filters:model.filters,data:model.data,items:model.items,cards:model.cards,scroll:window.scrollY||0};
   if(part('dialog').open)part('dialog').close();
   unlock();
   model=null;presets=null;
