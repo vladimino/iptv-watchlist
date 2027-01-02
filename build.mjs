@@ -864,7 +864,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scopedImports('src/collections-store.js','CollectionsStore','const {database,many,one}=FilmPersonAuthority;\nconst {sha256Hex}=Sha256Sync;\nconst {collectionEventId,collectionEventInput,publishChange,readEventFilm}=CollectionEvents;\nconst {publishEvent}=EventRecordStore;\nconst {readPersonalMarks}=PersonFilmFacts;'),
  scopedImports('src/collection-evaluator.js','CollectionEvaluator','const {database,many,one}=FilmPersonAuthority;\nconst {eventWitnessStatements,planEventInsert}=EventRecordStore;\nconst {requireD1Route}=EventAuthority;\nconst {readPersonalMarks}=PersonFilmFacts;\n'+
   'const {finishImport,readActiveMembers}=CollectionsStore;\nconst {collectionEventId,collectionEventInput}=CollectionEvents;\nconst {milestonePlan}=CollectionsDomain;'),
- scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+ scopedImports('src/collections-read.js','CollectionsRead','const {database,many}=FilmPersonAuthority;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+'const {rarityByFilm,rarityFilter}=AiringRarityRead;\n'+
   'const {readFilmReleaseStates,releaseReady}=FilmRelease;\n'+
   'const {readFactAuthorities,readPersonalMarks,readProgrammeSet,readWatchlistMarks}=PersonFilmFacts;\n'+
   'const {readCompletedAt}=CollectionEvents;\nconst {listAnticipated}=FilmAnticipation;\nconst {genreKey,genresOf,startedFilmsStatement}=FilmSearchReader;\nconst {normalizeFilmSearchText}=FilmSearch;\n'+

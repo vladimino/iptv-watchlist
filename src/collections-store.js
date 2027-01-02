@@ -89,7 +89,9 @@ const numbered=db=>readSchemaFact(db,'collection_number',async()=>!!await one(db
 const columns=async db=>'id,name,created_at,updated_at'+(await numbered(db)?',number':'');
 // The canonical id behind one address segment of `/collections/<segment>`: a number is looked up, anything else is the id itself.
 export async function collectionIdAt(env,segment){
- if(!/^[1-9]\d{0,8}$/.test(segment))return segment;
+ if(segment.startsWith('collection:'))return segment;
+ // Anything else is a number or names no collection («01», «0», «1.5»).
+ if(!/^[1-9]\d{0,8}$/.test(segment))throw fail('collection_unknown',segment);
  const db=handle(env),row=await numbered(db)?await one(db,'SELECT id FROM collection WHERE number=?',[Number(segment)]):null;
  if(!row)throw fail('collection_unknown',segment);
  return row.id;

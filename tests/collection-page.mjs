@@ -52,7 +52,22 @@ assert.equal(await ids({started: true}), 'a');
 assert.equal(await ids({anticipated: true}), 'a');
 assert.equal(await ids({prediction: '4'}), 'c', 'a forecast never stands for my rating, nor my rating for a forecast');
 assert.equal(await ids({rating: '4'}), 'a');
-assert.equal(await ids({rating: 'none'}), 'b');
+assert.equal(await ids({rating: 'none'}), 'bc', 'no rating, watched or not');
+assert.deepEqual([await ids({rating: 'max3'}), await ids({rating: '3.5'}), await ids({rating: '4.5'})], ['', 'a', 'a']);
+assert.deepEqual([await ids({prediction: 'max3'}), await ids({prediction: 'none'})], ['', ''], 'an unproven forecast is not «none»');
+assert.equal(await ids({genre: ['Драма', 'Комедия']}), '', 'genres are AND');
+assert.equal(await ids({country: ['FR', 'US']}), 'ab', 'countries are OR');
+assert.deepEqual([await ids({yearFrom: 2001}), await ids({yearTo: 2000})], ['bc', 'a']);
+assert.deepEqual((await read({country: ['FR']})).facetCounts, {genres: {'комедия': 1}, countries: {FR: 1, US: 1}});
+{
+ const NOW = Date.parse('2026-12-02T00:00:00Z'), hour = 3600000;
+ const programme = state => async () => ({state, marks: new Map([['film:a', 'archive'], ['film:b', 'archive']]), deadlines: new Map([['film:a', NOW + 7 * hour], ['film:b', NOW + 9 * hour]])});
+ const last = async (state, value = true) => (await readCollection(env, {id: 'collection:1', filters: {lastChance: value}}, {...deps, nowMs: NOW, readProgramme: programme(state)})).items.map(item => item.filmId.slice(5)).join('');
+ assert.deepEqual([await last('complete'), await last('complete', false), await last('incomplete', false)], ['a', 'bc', 'b'], 'a Film of a partial read is not proven either way');
+ const readRarity = async () => new Map([['film:a', {status: 'rare'}], ['film:b', {status: 'unknown'}], ['film:c', {status: 'not_rare'}]]);
+ assert.equal(await ids({rare: true}, ).catch(error => error.code), 'collections_filter_unavailable', 'no projection: refused, not empty');
+ assert.deepEqual((await read({rare: true}, {readRarity})).items.map(item => item.filmId), ['film:a']);
+}
 assert.equal(await ids({rating: 'low'}), '');
 assert.equal(await ids({genre: 'Драма', started: true, anticipated: true, prediction: '3.5'}), 'a', 'filters combine');
 assert.equal((await read({prediction: '4'})).sources.prediction, 'incomplete');
@@ -101,7 +116,9 @@ assert.equal(JSON.stringify(['film_anticipation', 'started_mark', 'personal_fact
 // The names of a query: typed, and an unknown choice is refused.
 assert.deepEqual(collectionFilters({started: 'true', anticipated: true, prediction: '4', rating: 'low', country: 'FR', year: '2001'}, PAGE_FILTERS),
   {year: 2001, started: true, anticipated: true, rating: 'low', prediction: '4', country: 'FR'});
-for (const bad of [{prediction: '5'}, {rating: '7'}, {country: 'fr'}, {started: 'yes'}]) assert.throws(() => collectionFilters(bad, PAGE_FILTERS), error => error.code === 'collection_invalid');
+assert.deepEqual(collectionFilters({genre: ['Драма', 'Комедия'], country: ['FR', 'US'], yearFrom: '1990', lastChance: 'true', rare: true, rating: 'max3', prediction: 'none'}, PAGE_FILTERS),
+  {lastChance: true, rare: true, yearFrom: 1990, rating: 'max3', prediction: 'none', genre: ['Драма', 'Комедия'], country: ['FR', 'US']}.valueOf());
+for (const bad of [{country: ['FR', 'fr']}, {prediction: '5'}, {rating: '7'}, {country: 'fr'}, {started: 'yes'}]) assert.throws(() => collectionFilters(bad, PAGE_FILTERS), error => error.code === 'collection_invalid');
 
 // ---- the saved scenarios: one set for every collection, without the source and the order ----
 const presets = vm.createContext({URLSearchParams, URL});
@@ -111,6 +128,13 @@ const collectionStored = vm.runInContext('normalizeCollectionPreset', presets);
 assert.equal(stored('page=collection&watched=no'), null, 'never in the shared document');
 assert.equal(collectionStored('page=collection&watched=no&programme=archive&watchlist=1&started=1&anticipated=1&release=released&rating=low&prediction=4.5&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year=1999&country=FR&source=s1&sort=new&q=x'),
   'page=collection&watched=no&programme=archive&watchlist=1&started=1&anticipated=1&release=released&rating=low&prediction=4.5&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year=1999&country=FR');
+assert.equal(collectionStored('page=collection&country=US&country=FR&from=1990&to=1999&lastChance=1&rare=1&prediction=none&rating=max3'),
+  'page=collection&rating=max3&prediction=none&country=FR&country=US&from=1990&to=1999&lastChance=1&rare=1');
+// An old scenario with one year reads as the same range.
+const old = vm.createContext({URLSearchParams, Intl, Date});
+const OldPage = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8') + '\n;CollectionPage', old);
+assert.equal(OldPage.query(OldPage.readFilters('year=1999&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&rating=low')), 'rating=low&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&from=1999&to=1999');
+assert.equal(OldPage.apiQuery(OldPage.readFilters('country=US&country=FR&from=1900&to=1989&lastChance=1&rare=1'), 0, 24), 'lastChance=true&rare=true&country=FR&country=US&yearTo=1989&sort=title&direction=asc&offset=0&limit=24');
 assert.equal(collectionStored('page=collection&watched=maybe&release=unknown&country=france'), 'page=collection');
 
 // ---- the page module ----
@@ -159,6 +183,19 @@ assert.match(Page.progressHTML({state: 'known', watched: 1, total: 3, percent: 3
   handlers.click({target: {closest: selector => selector === '[data-collection-reset]' ? {} : null}});
   await settle();
   assert.deepEqual([drawn.options.watchlist, drawn.options.rating, drawn.data.rarity?.status, cardReads.length], [true, 4.5, 'rare', 2]);
+}
+
+// ---- only the poster and the title open the Film; a press elsewhere on a card does nothing ----
+{
+ const forwarded = [], handlers = {};
+ const node = () => ({dataset: {}, classList: {add() {}, remove() {}}, innerHTML: '', value: '', querySelector: () => node(), querySelectorAll: () => [], setAttribute() {}, focus() {}});
+ const ctx = vm.createContext({URLSearchParams, Intl, Date, Set, Map, setTimeout, clearTimeout, window: {scrollTo() {}}, PageTitle: {set() {}, of: x => x}, CatalogSearch: {GENRES: []}, FilterUI: {paintSwitch() {}, paintReset() {}}, Countries: {name: x => x}, fetch: async () => ({status: 503, json: async () => ({})})});
+ const live = vm.runInContext(fs.readFileSync('public/collection-page.js', 'utf8') + '\n;CollectionPage', ctx);
+ live.show({...node(), addEventListener: (type, handler) => {handlers[type] = handler;}}, {navigation: 'push', id: 'collection:1', url: new URL(SITE + '/collections/collection%3A1'), replace() {}, hooks: {card: () => '', click: event => forwarded.push(event.hit)}});
+ const press = hit => handlers.click({hit, target: {closest: selector => selector.split(',').includes(hit) || (hit !== '' && selector === '.guide-feed') ? {} : null}});
+ for (const hit of ['article', 'p.card-synopsis', 'a.film-open', 'a[data-person-link]', '[data-started-id]']) press(hit);
+ assert.deepEqual(forwarded, ['a.film-open', 'a[data-person-link]', '[data-started-id]']);
+ assert.match(fs.readFileSync('public/collection-page.css', 'utf8'), /\.coll-card \.film-open::after\{content:none\}/, 'the title link does not stretch over the card');
 }
 
 // ---- a long list is read to its end without a button; a failed page keeps what is shown and is repeated only by «Повторить» ----

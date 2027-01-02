@@ -24,7 +24,7 @@ await C.deleteCollection(env, {id: 'collection:m'});
 assert.deepEqual((await C.listCollectionRows(env)).map(row => 'number' in row), [false, false]);
 assert.deepEqual([...await C.readNumbers(env, ['collection:a', 'collection:none'])], [['collection:a', null]]);
 assert.equal(await C.collectionIdAt(env, 'collection:a'), 'collection:a');
-await assert.rejects(C.collectionIdAt(env, '1'), error => error.code === 'collection_unknown');
+for (const segment of ['1', '01', '0', '1.5', '-1', '1234567890', 'x']) await assert.rejects(C.collectionIdAt(env, segment), error => error.code === 'collection_unknown', segment);
 
 // A wrong predecessor is refused before anything changes.
 const early = migrated(127);

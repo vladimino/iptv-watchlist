@@ -46,6 +46,7 @@ async function collectionsRoute(request,env,url){
  let answer;
  if(read){
   const query=Object.fromEntries(url.searchParams),rest=url.pathname.slice('/api/collections'.length).split('/').filter(Boolean);
+  for(const key of ['genre','country'])if(url.searchParams.getAll(key).length>1)query[key]=url.searchParams.getAll(key);
   let parts;try{parts=rest.map(decodeURIComponent);}catch{return refuse('not_found',404);}
   const work=parts.length===1&&parts[0]==='selection'?()=>CollectionsApi.readSelected(env,{collectionIds:url.searchParams.getAll('collection'),facet:url.searchParams.get('facet')==='1'})
    :parts.length===1&&parts[0]==='film'?()=>CollectionsApi.readFilm(env,query)

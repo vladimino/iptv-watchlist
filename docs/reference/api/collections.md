@@ -9,7 +9,7 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 | Request | Answer |
 | --- | --- |
 | `GET /api/collections` | every collection with progress, `segments`, `sourceCount`, `unwatched` (`archive`, `soon`, `watchlist`: unwatched Films of each kind, overlapping; `null` = not read, never 0) and, under `programme`, `watchlist` or `release`, `matching` (unwatched Films holding all of them at once); query: `completed`, `overHalf`, `remainingPercentBelow`, `remainingCountBelow`, `programme`, `watchlist`, `release`, `sort`, `direction` |
-| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `sourceKey`, `manual`, `year`, `sort`, `direction`, `offset`, `limit` (≤200) |
+| `GET /api/collections/<collectionId>` | progress, `collectionSources`, `imports`, one page of members; query: `watched`, `watchlist`, `programme`, `release`, `rated`, `rating`, `prediction`, `genre`, `country`, `started`, `anticipated`, `lastChance`, `rare`, `sourceKey`, `manual`, `year`, `yearFrom`, `yearTo`, `sort`, `direction`, `offset`, `limit` (≤200) |
 | `GET /api/collections/exclusions?collectionId=` | global exclusions, and local ones of a collection |
 | `GET /api/collections/exclusions?detail=1&q=&offset=&limit=` | one page (20, `limit` ≤200) of exclusions by Film title, a row per global or per-list exclusion: `filmId`, `title`, `year`, `removed`, `scope` (`global` or `list`), `collectionId`, `name`, `memberOf[]` (lists with a recommendation or manual addition), `hiddenIn[]` (lists with their own exclusion), `global` (the Film also has a global exclusion); plus `next` (offset or `null`), `lists[]` and `counts`. `q` matches the shown or original title over all exclusions |
 | `GET /api/collections/unsettled?q=&offset=&limit=` | one page of the items that wait for the owner (`unresolved`, `refused` or `pending`, not dismissed, match runs left out): `importKey`, `itemKey`, `outcome`, `reason`, `title`, `year`, `tmdbId`, `collectionId`, `collectionName`; plus `next` and `counts`. `q` matches the supplied title |
@@ -22,24 +22,29 @@ Owner only: the Worker verifies the Access JWT (audience `ADMIN_ACCESS_AUD`) and
 
 Release state is read from Film metadata (`film_release`) and computed at read time: `released`, `unreleased` or `unknown`. A Film with no stored facts is `unknown`, which matches `release=unknown` only. `sources.release` is `read`; only where the release store does not exist is it `unavailable`, members carry `release: null` and a release filter is refused.
 
-The collection answer also carries `members` (active members before filters) and `facets` (`years`, `genres`, `countries` of all active members). Each item carries `rating`, `prediction`, `genres`, `countries`, `started` and `anticipated`. `started`, `anticipated` and `prediction` are read only when their filter is asked for (otherwise `null`); `sources` then names how the read went: `read`, `unavailable` (the filter is refused) or, for `prediction`, `incomplete` (only Films with a proven forecast are returned).
+The collection answer also carries `members` (active members before filters) and `facets` (`years`, `genres`, `countries` of all active members), `facetCounts` (`genres` by genre key, within the filtered members; `countries` by code, with the country filter left out) and `rarityAvailable` (the rarity projection answers). Each item carries `rating`, `prediction`, `genres`, `countries`, `started` and `anticipated`. `started`, `anticipated` and `prediction` are read only when their filter is asked for (otherwise `null`); `rare` is read only when asked for and is not an item field; `sources` then names how the read went: `read`, `unavailable` (the filter is refused) or, for `prediction`, `incomplete` (only Films with a proven forecast are returned).
 
 `sort` is `title` (default), `year`, `sources`, `added` or `rating`, with `direction` `asc` or `desc`; the order applies to the whole filtered collection before the page is cut, an absent value is last in both directions and ties end in title and `film.id`. `rating` is the owner's own rating, never a forecast; when the Personal facts of a member cannot be read it answers `collections_filter_unavailable`. MCP `collection_get` takes the same two arguments.
 
 | Query | Values |
 | --- | --- |
 | `manual` | `true`: added by the owner (with or without an external source); `false`: the others |
-| `rating` | `4` (4 and more), `3` (3 to 3.5), `low` (2.5 and less), `none` (watched, not rated) |
-| `prediction` | `3.5`, `4`, `4.5`: forecast at least this, read independently of the owner's rating |
-| `genre` | a genre name |
-| `country` | two-letter code |
+| `rating` | `max3` (3.0 and less), `3.5`, `4`, `4.5` (at least), `none` (proven to have no rating, watched or not); kept for old addresses: `3` (3 to 3.5), `low` (2.5 and less) |
+| `prediction` | `max3`, `3.5`, `4`, `4.5`, and `none` (proven to have no forecast; an unread or unproven one matches nothing), read independently of the owner's rating |
+| `genre` | a genre name; repeat the key for several, all must hold (AND) |
+| `country` | two-letter code; repeat the key for several, any may hold (OR) |
+| `yearFrom`, `yearTo` | inclusive; a Film without a year matches neither |
+| `lastChance` | `true`: the archive ends within 8 hours; a Film whose programme read is partial is not proven either way |
+| `rare` | `true`: a «Редкий гость» ([airing rarity](../../adr/0322-airing-rarity-is-a-derived-per-film-projection.md)); refused while the projection gives no answer, an `unknown` Film never matches |
 | `started`, `anticipated` | `true` |
+
+MCP `collection_get` takes the several values as the arrays `genres` and `countries` (or one `genre`, `country`).
 
 ## Collection page
 
 The address is `/collections/<number>` once migration 0129 is applied ([schema](../data/d1-schema.md#collection-numbers-migration-0129-prepared-and-not-applied)); before that it is `/collections/<collectionId>` and no answer carries a number. From the apply every collection object (browser API and MCP) has an additive `number`, `GET /api/collections/<number>` reads the same page as the id, the document of an id address answers 302 to the number (query kept), and links use the number. Commands, Events, presets and MCP keep naming `collectionId`.
 
-`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API and the [programme cards](catalog.md); it does not read the programme index. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
+`GET /collections/<collectionId>` serves the site document; [`public/collection-page.js`](../../../public/collection-page.js) draws the page over this API and the [programme cards](catalog.md); it does not read the programme index. Its filters are those of the main page: the «Жанры» and «Страны» pickers (the same component, counts from `facetCounts`), the «Год выпуска» fieldset (address `from`, `to`; an old `year` reads as both), «Последний шанс» and «Редкие гости» (the latter shown while `rarityAvailable`). «Моя оценка» and «Прогноз» offer «Любой · 3,0- · 3,5+ · 4+ · 4,5+ · без»; an old `rating=3` or `low` shows its own button while chosen. On a card only the poster and the title open the Film. See [UI and read models](../../architecture/ui-and-read-models.md#collection-page-air-1262).
 
 A `POST` needs the Worker's own `Origin`, `X-IPTV-Admin-Action: collections`, `Content-Type: application/json` and at most 1 MiB. The body is `{action, ...}` with exactly these keys:
 

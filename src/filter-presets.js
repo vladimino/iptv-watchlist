@@ -76,11 +76,15 @@ function normalizeCollectionQuery(params){
  keep('programme',value=>['archive','soon'].includes(value));
  for(const key of ['watchlist','started','anticipated'])keep(key,value=>value==='1');
  keep('release',value=>['released','unreleased'].includes(value));
- keep('rating',value=>['4','3','low','none'].includes(value));
- keep('prediction',value=>['3.5','4','4.5'].includes(value));
- keep('genre',value=>PRESET_CATALOG_GENRES.includes(value));
- keep('year',value=>/^(18|19|20)\d\d$/.test(value));
- keep('country',value=>/^[A-Z]{2}$/.test(value));
+ keep('rating',value=>['max3','3.5','4','4.5','none','3','low'].includes(value));
+ keep('prediction',value=>['max3','3.5','4','4.5','none'].includes(value));
+ const keepAll=(key,valid)=>{for(const value of uniquePresetValues(params.getAll(key).filter(valid)).sort())out.append(key,value);};
+ const year=value=>/^(18|19|20)\d\d$/.test(value);
+ keepAll('genre',value=>PRESET_CATALOG_GENRES.includes(value));
+ keep('year',year);
+ keepAll('country',value=>/^[A-Z]{2}$/.test(value));
+ for(const key of ['from','to'])keep(key,year);
+ for(const key of ['lastChance','rare'])keep(key,value=>value==='1');
  return out.toString();
 }
 function normalizePresetQuery(input){
