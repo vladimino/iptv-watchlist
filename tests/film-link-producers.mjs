@@ -21,7 +21,8 @@ assert.deepEqual(occurrences(/(['"`])\/film\/\1\s*\+|`\/film\/\$\{|(\/admin\/fil
  'src/letterboxd-diary-admission.js':1,'src/letterboxd-diary-identity.js':1,'src/watchlist-admission-unified.js':1,
 });
 // Every use of the builder in the app. A new call must receive a canonical id.
-assert.deepEqual(occurrences(/filmHref\(/g),{'public/app.js':11,'public/notifications.js':1});
+assert.deepEqual(occurrences(/filmHref\(/g),{'public/app.js':12,// the 12th: the poster link of a collection card, on its `film.id`
+ 'public/notifications.js':1});
 // The two builders agree: the id without `film:`, colons literal, everything else one encoded segment.
 const context=vm.createContext({URL,URLSearchParams,encodeURIComponent,document:undefined});
 vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\nthis.api=ReturnHome;',context);

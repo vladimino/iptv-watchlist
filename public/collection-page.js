@@ -11,12 +11,18 @@ const CollectionPage=(()=>{
  // The value of «Источник» for the manual additions: a provenance, not a source key.
  const MANUAL='@manual';
  // The keys of the address, the saved «Сценарии» and the remembered state (filter-memory.js). `source` belongs to one collection and is in the address only.
- const CHOICES={watched:['yes','no'],programme:['archive','soon'],release:['released','unreleased'],rating:['4','3','low','none'],prediction:['3.5','4','4.5']};
- const FLAGS=['watchlist','started','anticipated'];
- const NAMES=[...Object.keys(CHOICES),...FLAGS,'genre','year','country','source'];
+ const CHOICES={watched:['yes','no'],programme:['archive','soon'],release:['released','unreleased'],rating:['max3','3.5','4','4.5','none','3','low'],prediction:['max3','3.5','4','4.5','none']};
+ const FLAGS=['watchlist','started','lastChance','anticipated','rare'];
+ // `genre` and `country` are lists (the pickers of the main page); `from` and `to` are the years, '' for the open end.
+ const LISTS={genre:value=>value.length<=60,country:value=>/^[A-Z]{2}$/.test(value)};
+ const NAMES=[...Object.keys(CHOICES),...FLAGS,'genre','from','to','country','source'];
+ const FIRST_YEAR='1900';
+ // One set of choices for «Моя оценка» and «Прогноз»; `legacy` ones of old addresses and scenarios get a button only while chosen.
+ const SCORES=[['max3','3,0-'],['3.5','3,5+'],['4','4+'],['4.5','4,5+'],['none','без']],LEGACY_RATING=[['3','3–3,5'],['low','до 2,5']];
  const SEGMENTS=[['watched','Просмотр',[['','Все'],['no','Не смотрел'],['yes','Смотрел']]],['programme','Показы',[['','Все'],['archive','Архив'],['soon','Скоро']]],
-  ['release','Релиз',[['','Все'],['released','Уже вышли'],['unreleased','Ещё не вышли']]],['rating','Моя оценка',[['','Любая'],['4','4+'],['3','3–3,5'],['low','до 2,5'],['none','без']]],
-  ['prediction','Прогноз',[['','Любой'],['3.5','3,5+'],['4','4+'],['4.5','4,5+']]]];
+  ['release','Релиз',[['','Все'],['released','Уже вышли'],['unreleased','Ещё не вышли']]],['rating','Моя оценка',[['','Любая'],...SCORES,...LEGACY_RATING]],
+  ['prediction','Прогноз',[['','Любой'],...SCORES]]];
+ const legacy=(name,value)=>name==='rating'&&LEGACY_RATING.some(([key])=>key===value);
  // The server names genres by one key; three names of the list have another key there (genreKey of src/film-search-reader.js).
  const GENRE_KEYS={'исторический':'история','музыкальный':'музыка','телефильм':'телевизионный фильм'};
  const genreKey=name=>{const lower=name.toLocaleLowerCase('ru');return GENRE_KEYS[lower]||lower;};
@@ -25,16 +31,20 @@ const CollectionPage=(()=>{
  // ---- the address ---------------------------------------------------------------------------------------------------------------------
  function readFilters(search){
   const params=new URLSearchParams(search),out={};
+  const year=key=>{const value=params.get(key)??'';return /^\d{4}$/.test(value)?value:'';};
   for(const name of NAMES){
    const value=params.get(name)??'';
-   out[name]=CHOICES[name]?(CHOICES[name].includes(value)?value:''):FLAGS.includes(name)?(value==='1'?'1':''):name==='year'?(/^\d{4}$/.test(value)?value:''):name==='country'?(/^[A-Z]{2}$/.test(value)?value:''):value.slice(0,200);
+   // An old address or scenario names one `year`.
+   out[name]=CHOICES[name]?(CHOICES[name].includes(value)?value:''):FLAGS.includes(name)?(value==='1'?'1':''):LISTS[name]?[...new Set(params.getAll(name).filter(item=>item&&LISTS[name](item)))].sort()
+    :name==='from'||name==='to'?year(name)||year('year'):value.slice(0,200);
   }
+  if(out.from===FIRST_YEAR)out.from='';
   out.sort=Object.hasOwn(SORTS,params.get('sort'))?params.get('sort'):'title';
   return out;
  }
  function query(filters){
   const params=new URLSearchParams();
-  for(const name of NAMES)if(filters[name])params.set(name,filters[name]);
+  for(const name of NAMES)for(const value of [].concat(filters[name]??[]))if(value)params.append(name,value);
   if(filters.sort&&filters.sort!=='title')params.set('sort',filters.sort);
   return params.toString();
  }
@@ -42,12 +52,16 @@ const CollectionPage=(()=>{
   const params=new URLSearchParams(),[sort,direction]=SORTS[filters.sort];
   if(filters.watched)params.set('watched',String(filters.watched==='yes'));
   for(const name of FLAGS)if(filters[name])params.set(name,'true');
-  for(const name of ['programme','release','rating','prediction','genre','year','country'])if(filters[name])params.set(name,filters[name]);
+  for(const name of ['programme','release','rating','prediction'])if(filters[name])params.set(name,filters[name]);
+  for(const name of Object.keys(LISTS))for(const value of filters[name])params.append(name,value);
+  if(filters.from)params.set('yearFrom',filters.from);
+  if(filters.to)params.set('yearTo',filters.to);
   if(filters.source===MANUAL)params.set('manual','true');else if(filters.source)params.set('sourceKey',filters.source);
   params.set('sort',sort);params.set('direction',direction);params.set('offset',String(offset));params.set('limit',String(limit));
   return params.toString();
  }
- const selected=filters=>NAMES.filter(name=>filters[name]).length;
+ // The years are one choice, as on the main page.
+ const selected=filters=>NAMES.filter(name=>name!=='from'&&name!=='to'&&filters[name]?.length).length+(filters.from||filters.to?1:0);
 
  // ---- what is drawn -------------------------------------------------------------------------------------------------------------------
  function progressHTML(progress,segments){
@@ -85,8 +99,10 @@ const CollectionPage=(()=>{
 <aside class="guide-side" id="collection-side" aria-label="Фильтры списка"><div class="f-head"><h2>Фильтры</h2><button type="button" class="reset" data-collection-reset disabled>Сбросить</button></div>
 <section class="presets" data-collection-presets></section>
 ${SEGMENTS.map(([name,label,options])=>`<div class="collection-group" role="group" aria-label="${label}"><span class="f-label">${label}</span><div class="f-seg">${options.map(([value,text])=>`<button type="button" data-collection-filter="${name}" data-value="${value}" aria-pressed="${!value}">${text}</button>`).join('')}</div>${name==='release'?'<p class="collection-note" data-collection-release-note hidden>Даты релиза сейчас не читаются.</p>':''}</div>`).join('')}
-<div class="f-switches" role="group" aria-label="Отметки">${[['watchlist','В Watchlist'],['started','Начатые'],['anticipated','Особо жду']].map(([name,label])=>`<button type="button" class="f-switch" role="switch" aria-checked="false" data-collection-filter="${name}" data-value="1"><span>${label}</span><i aria-hidden="true"></i></button>`).join('')}</div>
-${[['genre','Жанр','Все жанры'],['year','Год','Любой год'],['country','Страна','Все страны'],['source','Источник','Все источники']].map(([name,label,all])=>`<label class="collection-select"><span class="f-label">${label}</span><select data-collection-select="${name}" data-all="${all}"><option value="">${all}</option></select></label>`).join('')}
+<div class="f-switches" role="group" aria-label="Отметки">${[['watchlist','В Watchlist'],['started','Начатые'],['lastChance','Последний шанс'],['anticipated','Особо жду'],['rare','Редкие гости']].map(([name,label])=>`<button type="button" class="f-switch" role="switch" aria-checked="false" data-collection-filter="${name}" data-value="1"><span>${label}</span><i aria-hidden="true"></i></button>`).join('')}</div>
+<div class="facet-pickers">${[['lgenres','Жанры','жанр'],['lcountries','Страны','страну']].map(([kind,label,find])=>`<section class="facet-group" id="facet-group-${kind}"><button type="button" class="facet-trigger f-pick" id="facet-trigger-${kind}" data-facet="${kind}" aria-expanded="false" aria-controls="facet-panel-${kind}"><span>${label}</span><span class="facet-summary" id="summary-${kind}"></span></button><div class="facet-panel" id="facet-panel-${kind}"><input id="facet-search-${kind}" class="facet-search" type="search" placeholder="Найти" aria-label="Найти ${find}" autocomplete="off" hidden><div class="facet-body" id="facet-body-${kind}" role="group" aria-label="${label}"></div></div></section>`).join('')}</div>
+<fieldset class="year-filter" data-collection-years></fieldset>
+<label class="collection-select"><span class="f-label">Источник</span><select data-collection-select="source" data-all="Все источники"><option value="">Все источники</option></select></label>
 </aside>
 <div class="guide-main">
 <a class="collection-back" href="/collections">← Все списки</a>
@@ -120,30 +136,60 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  }
  const command=body=>json(API,{method:'POST',headers:{'Content-Type':'application/json','X-IPTV-Admin-Action':'collections'},body:JSON.stringify(body)});
 
+ // The options of a picker with their counts over the filtered list (the server's), as the main page orders and hides them.
+ function facetItems(name){
+  const data=model?.data,chosen=model?.filters[name]||[],counts=data?.facetCounts?.[name==='genre'?'genres':'countries']||{};
+  const items=name==='genre'
+   ?[...new Set([...CatalogSearch.GENRES,...chosen])].map(value=>({value,label:value,count:counts[genreKey(value)]||0}))
+   :[...new Set([...Object.keys(counts),...chosen])].map(value=>({value,label:Countries.name(value),count:counts[value]||0}));
+  return items.filter(item=>item.count||chosen.includes(item.value)).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label,'ru'));
+ }
+ const facetSelected=name=>model?.filters[name]||[];
+ const setFacet=(name,values)=>{if(model)change({[name]:[...values].sort()});};
+
+ // ---- the years: the fieldset of the main page, filled from it ----
+ const yearField=()=>model.root.querySelector('[data-collection-years]');
+ const yearValid=(from,to,max)=>{const a=Number(from||FIRST_YEAR),b=Number(to||max);return Number.isInteger(a)&&Number.isInteger(b)&&a>=Number(FIRST_YEAR)&&b<=max&&a<=b;};
+ function paintYears(){
+  const box=yearField(),years=model.hooks.years;
+  if(!years||!box)return;
+  const max=years.max(),{from,to}=model.filters,inputs=[...box.querySelectorAll('input')];
+  [from||FIRST_YEAR,to||String(max)].forEach((value,at)=>{const input=inputs[at];input.max=max;if(document.activeElement!==input)input.value=value;});
+  for(const button of box.querySelectorAll('[data-coll-year-from]'))button.setAttribute('aria-pressed',String(Number(from||FIRST_YEAR)===Number(button.dataset.collYearFrom)&&Number(to||max)===(button.dataset.collYearTo==='current'?max:Number(button.dataset.collYearTo))));
+ }
+ function typeYears(){
+  const box=yearField(),max=model.hooks.years.max(),[from,to]=[...box.querySelectorAll('input')].map(input=>input.value);
+  const valid=yearValid(from,to,max),error=box.querySelector('.error');
+  if(error)error.hidden=valid;
+  // A year still being typed is not asked for.
+  if(!valid)return;
+  const next={from:from===FIRST_YEAR?'':from,to:Number(to||max)===max?'':to};
+  if(next.from!==model.filters.from||next.to!==model.filters.to)change(next);
+ }
+
  function paintFilters(){
   const {filters,data}=model,root=model.root,count=selected(filters),releaseRead=data?.sources?.release==='read';
   for(const button of root.querySelectorAll('[data-collection-filter]')){
    const name=button.dataset.collectionFilter;
    if(FLAGS.includes(name))FilterUI.paintSwitch(button,!!filters[name]);else button.setAttribute('aria-pressed',String(filters[name]===button.dataset.value));
    // A release filter cannot be answered without the facts; a chosen one stays reachable so it can be turned off.
+   if(legacy(name,button.dataset.value))button.hidden=filters[name]!==button.dataset.value;
+   // As on the main page, «Редкие гости» is offered only while there is an answer for it; a chosen one can be turned off.
+   if(name==='rare')button.hidden=!data?.rarityAvailable&&!filters.rare;
    if(name==='release')button.disabled=!!data&&!releaseRead&&!!button.dataset.value&&filters.release!==button.dataset.value;
   }
   root.querySelector('[data-collection-release-note]').hidden=!data||releaseRead;
-  const facets=data?.facets||{years:[],genres:[],countries:[]};
-  const options={
-   genre:CatalogSearch.GENRES.filter(name=>facets.genres.includes(genreKey(name))).map(name=>[name,name]),
-   year:facets.years.map(year=>[String(year),String(year)]),
-   country:facets.countries.map(code=>[code,Countries.name(code)]).sort((a,b)=>a[1].localeCompare(b[1],'ru')),
-   source:[[MANUAL,'Добавлено мной'],...(data?.collectionSources||[]).map(source=>[source.sourceKey,source.name])],
-  };
+  const options={source:[[MANUAL,'Добавлено мной'],...(data?.collectionSources||[]).map(source=>[source.sourceKey,source.name])]};
   for(const select of root.querySelectorAll('[data-collection-select]')){
    const name=select.dataset.collectionSelect,list=options[name],value=filters[name];
-   // A value from a preset or an address that this collection does not hold stays selected, and says so.
-   const extra=value&&!list.some(([key])=>key===value)?[[value,(name==='country'?Countries.name(value):value)+' (нет в списке)']]:[];
+   // A value from an address that this collection does not hold stays selected, and says so.
+   const extra=value&&!list.some(([key])=>key===value)?[[value,value+' (нет в списке)']]:[];
    const html=`<option value="">${select.dataset.all}</option>`+[...list,...extra].map(([key,text])=>`<option value="${esc(key)}">${esc(text)}</option>`).join('');
    if(select.dataset.html!==html){select.innerHTML=html;select.dataset.html=html;}
    select.value=value;
   }
+  for(const kind of ['lgenres','lcountries'])model.hooks.facets?.paint(kind);
+  paintYears();
   part('sort').value=filters.sort;
   FilterUI.paintReset(root.querySelector('[data-collection-reset]'),count);
   root.querySelector('[data-collection-toggle]').textContent=count?`Фильтры (${count})`:'Фильтры';
@@ -321,6 +367,8 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   const target=event.target,filter=target.closest?.('[data-collection-filter]');
   closeSources(target.closest?.('.coll-sources'));
   if(filter){const name=filter.dataset.collectionFilter,value=filter.dataset.value;change({[name]:FLAGS.includes(name)&&model.filters[name]?'':value});return;}
+  const years=target.closest?.('[data-coll-year-from]');
+  if(years){const {collYearFrom:from,collYearTo:to}=years.dataset,error=yearField().querySelector('.error');if(error)error.hidden=true;change({from:from===FIRST_YEAR?'':from,to:to==='current'?'':to});return;}
   if(target.closest?.('[data-collection-reset]')){setFilters({...readFilters(''),sort:model.filters.sort});return;}
   const toggle=target.closest?.('[data-collection-toggle]');
   if(toggle){const side=model.root.querySelector('.guide-side'),open=side.dataset.open!=='true';side.dataset.open=String(open);toggle.setAttribute('aria-expanded',String(open));return;}
@@ -335,10 +383,10 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   }
   const more=target.closest?.('[data-guide-more]');
   if(more){const item=more.closest('.guide-item');item.classList.toggle('is-open');if(typeof CardAbout!=='undefined')CardAbout.fit(item);return;}
-  // The bottom row is not a press on the card: its sources open and its actions are their owners'.
-  if(target.closest?.('.coll-foot')&&!target.closest('[data-started-id]'))return;
-  if(target.closest?.('.guide-feed'))model.hooks.click(event);
+  // Only the poster and the title open the Film: a press anywhere else on a card does nothing (the shared handler would open it).
+  if(target.closest?.('.guide-feed')&&target.closest('a[data-person-link],a.film-open,[data-started-id]'))model.hooks.click(event);
  }
+ function onInput(event){if(model&&model.hooks.years&&event.target.closest?.('[data-collection-years]'))typeYears();}
  function onChange(event){
   if(!model)return;
   const select=event.target.closest?.('[data-collection-select]');
@@ -378,7 +426,7 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
  function show(root,context){
   if(!bound.has(root)){
    bound.add(root);
-   root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('keydown',onKeydown);root.addEventListener('close',onClose,true);
+   root.addEventListener('click',onClick);root.addEventListener('input',onInput);root.addEventListener('change',onChange);root.addEventListener('keydown',onKeydown);root.addEventListener('close',onClose,true);
   }
   const saved=context.navigation==='pop'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('collection',context.url.search);
   const filters=readFilters(saved||context.url.search);
@@ -386,6 +434,9 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   const memory=context.navigation==='pop'&&remembered?.id===context.id&&query(remembered.filters)===query(filters)?remembered:null;
   root.innerHTML=SHELL;
   model={root,context,hooks:context.hooks,id:context.id,filters,data:null,items:[],cards:new Map(),fresh:new Set(),loading:false,appending:false,failure:'',appendFailed:false,absent:false,run:0,undo:null,reading:null};
+  context.hooks.facets?.mount();
+  const years=context.hooks.years;
+  if(years)yearField().innerHTML=years.html();
   tail?.disconnect();
   tail=typeof ScrollTail==='undefined'?null:ScrollTail.create({Observer:globalThis.IntersectionObserver,margin:NEAR_END,onVisible:()=>{if(model&&!model.loading&&!model.failure&&model.data?.next!=null)load({more:true});}});
   mountPresets(root);
@@ -406,5 +457,5 @@ ${[['genre','Жанр','Все жанры'],['year','Год','Любой год'
   unlock();
   model=null;presets=null;
  }
- return {show,hide,paint,readFilters,query,apiQuery,progressHTML,provenanceHTML,countText};
+ return {show,hide,paint,readFilters,query,apiQuery,progressHTML,provenanceHTML,countText,facetItems,facetSelected,setFacet};
 })();

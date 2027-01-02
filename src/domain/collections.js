@@ -40,8 +40,10 @@ export const PROGRESS_FILTERS={
  remainingCountBelow:(p,value)=>p.total>0&&p.total-p.watched<value,
 };
 // «Моя оценка», the ranges of «Фильмы»: 4 and above, 3 to 3.5, up to 2.5, and «без оценки» (a watched Film known to have none).
-export const RATING_FILTERS={'4':m=>m.rating>=4,'3':m=>m.rating>=3&&m.rating<=3.5,low:m=>m.rating!==null&&m.rating<=2.5,none:m=>m.watched===true&&m.rated===false};
-export const PREDICTION_PRESETS=['3.5','4','4.5'];
+// «max3» is 3.0 and below, «none» a Film proven to have no rating (unread is not «none»). '3' (3 to 3.5) and 'low' (up to 2.5) are no longer offered and stay for old addresses and scenarios.
+const atMost3=value=>value!==null&&value<=3;
+export const RATING_FILTERS={max3:m=>atMost3(m.rating),'3.5':m=>m.rating>=3.5,'4':m=>m.rating>=4,'4.5':m=>m.rating>=4.5,none:m=>m.rated===false,'3':m=>m.rating>=3&&m.rating<=3.5,low:m=>m.rating!==null&&m.rating<=2.5};
+export const PREDICTION_PRESETS=['max3','3.5','4','4.5','none'];
 export const MEMBER_FILTERS={
  watched:(member,value)=>member.watched===value,
  watchlist:UNWATCHED_CONDITIONS.watchlist,
@@ -51,12 +53,18 @@ export const MEMBER_FILTERS={
  sourceKey:(member,value)=>member.sources.includes(value),
  manual:(member,value)=>member.manual===value,
  year:(member,value)=>member.year===value,
+ yearFrom:(member,value)=>member.year!==null&&member.year>=value,
+ yearTo:(member,value)=>member.year!==null&&member.year<=value,
+ lastChance:(member,value)=>member.lastChance===value,
+ rare:(member,value)=>member.rare===value,
  started:(member,value)=>member.started===value,
  anticipated:(member,value)=>member.anticipated===value,
  rating:(member,value)=>RATING_FILTERS[value](member),
- prediction:(member,value)=>member.prediction!==null&&member.prediction>=Number(value),
- genre:(member,value)=>member.genres.includes(value),
- country:(member,value)=>member.countries.includes(value),
+ // `noForecast` is proven absence; an unread or unproven forecast is neither a number nor «none».
+ prediction:(member,value)=>value==='none'?member.noForecast===true:member.prediction!==null&&(value==='max3'?atMost3(member.prediction):member.prediction>=Number(value)),
+ // Several genres are AND and several countries OR, as on the main page.
+ genre:(member,value)=>[].concat(value).every(key=>member.genres.includes(key)),
+ country:(member,value)=>[].concat(value).some(code=>member.countries.includes(code)),
 };
 const collator=new Intl.Collator('ru');
 const byName=(a,b)=>collator.compare(a.name??'',b.name??'')||(a.id<b.id?-1:a.id>b.id?1:0);

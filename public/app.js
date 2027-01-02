@@ -243,7 +243,7 @@ function applyCollectionScreen(id,navigation){
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  if(typeof markNav==='function')markNav();
  if(!collectionScreen)return;
- if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick},
+ if(typeof CollectionPage!=='undefined'&&root)CollectionPage.show(root,{navigation,id:collectionScreen,url:new URL(window.location.href),hooks:{card:guideCard,click:onGuideClick,...(typeof COLLECTION_HOOKS==='undefined'?{}:COLLECTION_HOOKS)},
   replace(search){window.history.replaceState(window.history.state,'',currentPathname()+(search?'?'+search:''));}});
  placeActivity();
 }
@@ -1477,13 +1477,21 @@ const FACET_KINDS=['genres','countries','mechanics','moods','channels','executio
 const FACET_LIMIT=8,FACET_SEARCH_MIN=12;
 let facetCatalog={genres:[],countries:[],mechanics:[],moods:[],channels:[],execution:[]};
 // «Фильмы» keeps its selection and options in catalog-search.js; its options carry no counts, as its other filters.
+// The pickers of a collection page are the same component; its module owns their choice and counts.
+const LIST_FACETS={lgenres:'genre',lcountries:'country'};
+const COLLECTION_HOOKS={
+ facets:{mount(){for(const kind of Object.keys(LIST_FACETS)){openFacets.delete(kind);fullFacets.delete(kind);}bindFacetPickers(Object.keys(LIST_FACETS));},paint:syncFacetPicker},
+ // The year fieldset of the main page under its own ids and preset attributes, so neither page paints the other's.
+ years:{html:()=>($('.year-filter')?.innerHTML||'').replaceAll('id="year-','id="collection-year-').replaceAll('data-year-','data-coll-year-'),max:()=>MAX_YEAR},
+};
 function facetItems(kind){
+ if(LIST_FACETS[kind])return CollectionPage.facetItems(LIST_FACETS[kind]);
  if(kind==='lists')return listFacetItems();
  if(kind!=='ccountries')return facetCatalog[kind]||[];
  const listed=catalogSearch?.countryOptions()||[],selected=[...facetSelected(kind)];
  return [...selected.filter(code=>!listed.includes(code)),...listed].map(value=>({value,label:countryName(value)}));
 }
-function facetSelected(kind){return kind==='ccountries'?new Set(catalogSearch?.countries()||[]):state[kind];}
+function facetSelected(kind){return LIST_FACETS[kind]?new Set(CollectionPage.facetSelected(LIST_FACETS[kind])):kind==='ccountries'?new Set(catalogSearch?.countries()||[]):state[kind];}
 const openFacets=new Set(),fullFacets=new Set();
 function facetSelectedCount(kind){return kind==='execution'?Object.values(state.execution).reduce((n,set)=>n+set.size,0):facetSelected(kind).size;}
 function facetChip(item,selected,dimension,mark=true){return `<button type="button" class="f-chip facet-chip" data-chip-value="${escapeHTML(item.value)}"${dimension?` data-chip-dimension="${escapeHTML(dimension)}"`:''} aria-pressed="${selected}">${escapeHTML(item.label)}${selected&&mark?' <span aria-hidden="true">✓</span>':''}${item.count===undefined?'':` <span class="facet-count">${item.count}</span>`}</button>`;}
@@ -1534,22 +1542,23 @@ function setFacetOpen(kind,open){
  // A failed counting read is tried again when the group is opened anew.
  if(!open&&kind==='lists'&&listsFinds.status==='unavailable')listsFinds={key:'',status:'idle',films:[]};
  if(open&&kind==='lists'&&typeof FilmLists!=='undefined'&&FilmLists.facet().status==='unavailable')FilmLists.refreshFacet();
- if(open)syncFacetPickers();else renderFacet(kind);
+ if(open&&!LIST_FACETS[kind])syncFacetPickers();else renderFacet(kind);
 }
 function toggleFacetValue(kind,value,dimension){
  const selected=kind==='execution'?state.execution[dimension]:facetSelected(kind);if(!selected)return;
  if(selected.has(value))selected.delete(value);else selected.add(value);
  // The set of «Фильмы» is a copy of the page's filter: hand the change to its owner.
  if(kind==='ccountries')catalogSearch?.setFilters({country:[...selected].join(',')});
+ if(LIST_FACETS[kind])CollectionPage.setFacet(LIST_FACETS[kind],selected);
 }
-function bindFacetPickers(){
- for(const kind of FACET_KINDS){
+function bindFacetPickers(kinds=FACET_KINDS){
+ for(const kind of kinds){
   $('#facet-trigger-'+kind)?.addEventListener('click',()=>setFacetOpen(kind,!openFacets.has(kind)));
   $('#facet-search-'+kind)?.addEventListener('input',()=>renderFacet(kind));
   $('#facet-body-'+kind)?.addEventListener('click',event=>{
    const chip=event.target.closest?.('button');if(!chip)return;
    if(chip.dataset.facetMore){if(fullFacets.has(kind))fullFacets.delete(kind);else fullFacets.add(kind);renderFacet(kind);return;}
-   toggleFacetValue(kind,chip.dataset.chipValue,chip.dataset.chipDimension);if(kind!=='ccountries')render();
+   toggleFacetValue(kind,chip.dataset.chipValue,chip.dataset.chipDimension);if(kind!=='ccountries'&&!LIST_FACETS[kind])render();
   });
   $('#facet-group-'+kind)?.addEventListener('keydown',event=>{if(event.key!=='Escape'||!openFacets.has(kind))return;event.preventDefault();setFacetOpen(kind,false);$('#facet-trigger-'+kind)?.focus();});
  }
@@ -2387,7 +2396,7 @@ function collectionFoot(options,film,started){
 function guideCard(data,show,now,options=null){
  const column=options?null:guideTimeColumn(show,data?.runtime??show.runtime,now);
  const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}>${column.soon}<div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
- const collection=(classes,id,poster,body,film,started)=>`<article class="movie-card guide-card coll-card${options.watched?' is-watched':''}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="coll-poster">${poster}</div>${body}${collectionFoot(options,film,started)}</article>`;
+ const collection=(classes,id,poster,body,film,started)=>`<article class="movie-card guide-card coll-card${options.watched?' is-watched':''}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="coll-poster">${id?`<a class="film-open" href="${escapeHTML(filmHref(id))}" data-film-id="${escapeHTML(id)}" tabindex="-1" aria-hidden="true">${poster}</a>`:poster}</div>${body}${collectionFoot(options,film,started)}</article>`;
  // Without the card facts the collection still says what it knows and keeps the row of actions.
  const bare=(classes,note)=>collection(classes,'','<div class="poster no-poster" aria-label="Постер недоступен">Кино</div>',`<div class="coll-head"><div class="guide-title"><h3>${escapeHTML(options.title||'Без названия')}</h3></div></div><div class="coll-about">${note}</div>`,{id:options.filmId,title:options.title||''},'');
  if(!data)return options?bare(' guide-skeleton',''):article(' guide-skeleton','','<div class="guide-body"></div>');
