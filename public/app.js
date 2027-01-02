@@ -2410,10 +2410,10 @@ function guideCard(data,show,now,options=null){
   :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  // The collection card gives the genres their own line.
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,options?(typeof Countries==='undefined'?'':Countries.all(film.countries)):cardCountries(film),options?null:film.genres.join(', ')].filter(Boolean).join(' · ');
- // The original title sits right under the shown one, unless it is the same or missing.
- const original=options&&film.original&&film.original!==view.text?`<p class="coll-original">${escapeHTML(film.original)}</p>`:'';
  const genres=options&&film.genres.length?`<p class="coll-genres">${escapeHTML(film.genres.join(', '))}</p>`:'';
  const view=filmTitleView(film),page=filmHref(film.id),href=options?page:ReturnHome.withReturn(page,guideTarget());
+ // The original title sits right under the shown one, unless it is the same or missing.
+ const original=options&&film.original&&film.original!==view.text?`<p class="coll-original">${escapeHTML(film.original)}</p>`:'';
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
   .map(([list,key,one,many])=>[list.length>1?many:one,creditLinks(list,key,false)]);

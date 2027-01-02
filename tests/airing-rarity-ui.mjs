@@ -100,6 +100,9 @@ assert.match(run(`guideCard(card,showing,${t0})`),/guide-rare"><span class="rare
 const own=run(`guideCard(card,null,${t0},options)`);
 assert.match(own,/coll-card is-watched[\s\S]*coll-status"><span class="catalog-tag catalog-tag-watchlist">Watchlist<\/span><span class="collection-tag is-archive">В архиве<\/span><span class="rare-badge[\s\S]*data-sources[\s\S]*data-remove/);
 assert.doesNotMatch(own,/guide-time|guide-when|Нет в программе/);
+// AIR-1262: the original title sits under the shown one, and only when it differs.
+assert.doesNotMatch(own,/coll-original/);
+assert.match(run(`guideCard({...card,originalTitle:'Orig'},null,${t0},options)`),/<\/h3>[\s\S]*?<\/div><p class="coll-original">Orig<\/p><p class="guide-facts">/);
 // The mark of the list, not the older one of the card facts.
 assert.doesNotMatch(run(`guideCard(card,null,${t0},{...options,watchlist:false})`),/Watchlist<\/span>/);
 
