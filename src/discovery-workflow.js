@@ -8,10 +8,11 @@ const DISCOVERY_WORKFLOW_CHUNK_LIMIT=20;
 const DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS=300000;
 // ADR 0317: after a chunk gave way to an owner answer, the next one starts only after the waiting answer has taken the lease.
 const DISCOVERY_WORKFLOW_OWNER_PAUSE_MS=15000;
-// AIR-1323: a series the hourly tick opens for due work waits this long before its first step of work. The tick creates it at its start and then reads D1 heavily for
-// about a minute (hourly report, Monitor, queue census, catalogue summary); a first chunk beside those reads was refused as «database is overloaded». 90 s covers that
-// minute, D1's 10 s window behind it and some slack. Carried in the instance's payload, so every other start (EPG publication, watchlist wake, recovery, successor) has none.
-const DISCOVERY_WORKFLOW_TICK_QUIET_MS=90000;
+// AIR-1323: a series the hourly tick opens for due work waits this long before its first step of work. The tick creates it at its start and goes on reading D1 heavily
+// (hourly report, Monitor, queue census, catalogue summary); a first chunk beside those reads was refused as «database is overloaded». Over 64 hourly ticks the tick took
+// p50 63 s, p90 92 s, max 105 s, and 90 s was too short: behind a 99.7 s tick the chunk started 2 s after it and was refused. 180 s leaves a margin over the longest
+// one seen. Carried in the instance's payload, so every other start (EPG publication, watchlist wake, recovery, successor) has none.
+const DISCOVERY_WORKFLOW_TICK_QUIET_MS=180000;
 const DISCOVERY_WORKFLOW_STALL_LIMIT=3;
 const DISCOVERY_WORKFLOW_WRITE_LIMIT=3;
 const DISCOVERY_WORKFLOW_STEP_CAP=160;

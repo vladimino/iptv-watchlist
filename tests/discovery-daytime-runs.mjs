@@ -100,7 +100,7 @@ for(const reason of ['complete','backlog_empty']){
  const outcome=await hourly();
  assert.equal(outcome.started,true,reason+' '+JSON.stringify(outcome));
  assert.deepEqual(created.map(item=>item.id),['discovery_'+compact+'_'+next]);
- assert.deepEqual(json(created[0].params),{programmeRunId:RUN,series:next,quietMs:90000},'a series the hourly tick opens for due work waits before its first chunk');
+ assert.deepEqual(json(created[0].params),{programmeRunId:RUN,series:next,quietMs:180000},'a series the hourly tick opens for due work waits before its first chunk');
  const continuation=(await read('Continuation')).record,workflow=(await read('Workflow')).record;
  assert.deepEqual([continuation.stage,continuation.reason,continuation.programmeRunId,continuation.remainingChunks],['paused','due_work',RUN,12]);
  assert.equal(workflow.phase,'running');
@@ -151,7 +151,7 @@ const workflowSteps=async params=>{
 };
 const searchedBefore=searched.length;
 const firstRun=await workflowSteps(created[0].params);
-assert.equal(firstRun.names[0],'tick-quiet:90000:'+searchedBefore,JSON.stringify(firstRun.names));
+assert.equal(firstRun.names[0],'tick-quiet:180000:'+searchedBefore,JSON.stringify(firstRun.names));
 assert.equal(firstRun.names.filter(name=>name.startsWith('tick-quiet')).length,1);
 assert.ok(firstRun.names.some(name=>name.startsWith('chunk-')));
 assert.deepEqual([firstRun.result.reason,firstRun.result.chunks],['complete',1],JSON.stringify(firstRun));
